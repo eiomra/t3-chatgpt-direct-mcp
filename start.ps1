@@ -25,6 +25,8 @@ param(
     [switch]$EnableScripts,
     [switch]$DisableScripts,
     [switch]$ReadOnly,
+    [switch]$WatchServer,
+    [switch]$StableServer,
     [string]$NgrokUrl = '',
     [switch]$SkipDependencyInstall,
     [ValidateSet('main', 'server', 'web', 'ngrok')][string]$Component = 'main'
@@ -119,8 +121,32 @@ function Apply-Overlay([string]$ServerRoot, [string]$PatchRoot) {
     if (-not (Test-Path (Join-Path $source 'tools.ts'))) { Fail "Overlay toolkit not found: $source" }
     # Only this dedicated toolkit directory is installer-managed.
     if (-not (Test-Path $dest)) { New-Item -ItemType Directory -Path $dest -Force | Out-Null }
-    Copy-Item (Join-Path $source '*') -Destination $dest -Recurse -Force
-    Info 'Synchronized developer MCP toolkit from the overlay.'
+    $filesUpdated = 0
+    foreach ($entry in (Get-ChildItem -LiteralPath $source -Recurse -File)) {
+        $relative = $entry.FullName.Substring($source.Length).TrimStart([char]'\')
+        $target = Join-Path $dest $relative
+        $needsCopy = -not (Test-Path -LiteralPath $target)
+        if (-not $needsCopy) {
+            $needsCopy = (Get-FileHash -LiteralPath $entry.FullName -Algorithm SHA256).Hash -ne
+                (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
+        }
+        if ($needsCopy) {
+            if (Test-Tcp $BackendPort) {
+                Fail "The MCP toolkit differs from the installed version while T3 is running. Stop the Node backend before applying changes. No source files were overwritten."
+            }
+            $targetDir = Split-Path -Parent $target
+            if (-not (Test-Path -LiteralPath $targetDir)) {
+                New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
+            }
+            Copy-Item -LiteralPath $entry.FullName -Destination $target -Force
+            $filesUpdated++
+        }
+    }
+    if ($filesUpdated -eq 0) {
+        Info 'Developer toolkit is unchanged; no files rewritten, avoiding watch-triggered restarts.'
+    } else {
+        Info "Synchronized $filesUpdated developer toolkit files."
+    }
 
     $mcpFile = Join-Path $ServerRoot 'apps\server\src\mcp\McpHttpServer.ts'
     if (-not (Test-Path $mcpFile)) { Fail "Missing T3 MCP registration file: $mcpFile" }
@@ -143,6 +169,9 @@ function Apply-Overlay([string]$ServerRoot, [string]$PatchRoot) {
         $s = $s.Replace($anchor, $anchor + "`n  layerDeveloperToolkit,")
     }
     if ($s -ne $original) {
+        if (Test-Tcp $BackendPort) {
+            Fail 'MCP registration requires changes while Node is running. Stop the backend first.'
+        }
         if (-not (Test-Path "$mcpFile.before-direct-mcp.bak")) {
             Copy-Item $mcpFile "$mcpFile.before-direct-mcp.bak"
         }
@@ -155,6 +184,9 @@ function Apply-Overlay([string]$ServerRoot, [string]$PatchRoot) {
     $old = 'return `http://localhost:${port}/`;'
     $new = 'return `http://127.0.0.1:${port}/`;'
     if ($vite.Contains($old)) {
+        if (Test-Tcp $WebPort) {
+            Fail 'Vite proxy configuration needs changing while frontend is running. Stop Vite first.'
+        }
         if (-not (Test-Path "$viteFile.before-direct-mcp.bak")) {
             Copy-Item $viteFile "$viteFile.before-direct-mcp.bak"
         }
