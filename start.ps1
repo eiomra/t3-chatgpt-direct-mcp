@@ -126,8 +126,12 @@ function Apply-Overlay([string]$ServerRoot, [string]$PatchRoot) {
     if (-not (Test-Path $mcpFile)) { Fail "Missing T3 MCP registration file: $mcpFile" }
     $s = [System.IO.File]::ReadAllText($mcpFile)
     $original = $s
-    $s = Insert-Once $s 'import { DeveloperToolkit }' 'import * as McpToolAccess from "./McpToolAccess.ts";' (
-        'import { DeveloperToolkit } from "./toolkits/developer/tools.ts";' + "`n" +
+    # Patch imports independently: old/manual installations may already have just one.
+    $importAnchor = 'import * as McpToolAccess from "./McpToolAccess.ts";'
+    $s = Insert-Once $s 'import { DeveloperToolkit } from "./toolkits/developer/tools.ts";' $importAnchor (
+        'import { DeveloperToolkit } from "./toolkits/developer/tools.ts";' + "`n"
+    )
+    $s = Insert-Once $s 'import * as DeveloperHandlers from "./toolkits/developer/handlers.ts";' $importAnchor (
         'import * as DeveloperHandlers from "./toolkits/developer/handlers.ts";' + "`n"
     )
     $s = Insert-Once $s 'const layerDeveloperToolkit = toolkitRegistration(' 'export const layerProjectRegistration = toolkitRegistration(' (
@@ -435,6 +439,9 @@ if ($Tunnel -eq 'ngrok') {
         Write-Warning "The ngrok hostname changed from $($existing.ngrokHost) to $hostName. Update the MCP connection URL in ChatGPT if necessary."
     }
     if ($settings.ngrokHost -ne $hostName) {
+        if (Test-Tcp $WebPort) {
+            Fail "The ngrok hostname is now $hostName but the Vite frontend is already running with a different allowed host. Stop its terminal and rerun to reload allowedHosts."
+        }
         $settings.ngrokHost = $hostName
         Write-Utf8 $settingsFile ($settings | ConvertTo-Json -Depth 3)
     }
@@ -461,6 +468,10 @@ Write-Host "  MCP behind Vite proxy:  http://127.0.0.1:$WebPort/mcp"
 if ($public) {
     $publicMcp = $public.TrimEnd('/') + '/mcp'
     Write-Host "  Public MCP endpoint:    $publicMcp" -ForegroundColor Green
+    $urlFile = Join-Path $InstallRoot 'ChatGPT-MCP-URL.txt'
+    Write-Utf8 $urlFile ($publicMcp + "`r`n")
+    Info "Saved the current ChatGPT connection URL to $urlFile"
+    try { Set-Clipboard -Value $publicMcp; Info 'Copied the MCP URL to the clipboard.' } catch { }
     $metadataUrl = $public.TrimEnd('/') + '/.well-known/oauth-protected-resource/mcp'
     try {
         $metadata = Invoke-RestMethod -Uri $metadataUrl -TimeoutSec 12
