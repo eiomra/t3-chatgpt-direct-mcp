@@ -403,7 +403,7 @@ function Convert-OAuthMetadataResponse([string]$Content, [string]$ContentType, [
     try {
         $metadata = ConvertFrom-Json -InputObject $Content -ErrorAction Stop
     } catch {
-        Fail "Invalid OAuth JSON from $Url: $($_.Exception.Message)"
+        Fail "Invalid OAuth JSON from ${Url}: $($_.Exception.Message)"
     }
     if ($null -eq $metadata -or $metadata -isnot [psobject]) {
         Fail "Expected an OAuth JSON object from $Url, but received a different JSON type."
