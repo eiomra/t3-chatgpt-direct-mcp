@@ -30,7 +30,7 @@ $InstallRoot = Join-Path $root 'installer-data'
 New-Item -ItemType Directory -Path $mockBin, $repoRoot, $InstallRoot -Force | Out-Null
 try {
     $vpMock = Join-Path $mockBin 'vp.cmd'
-    Write-Utf8 $vpMock ("@echo off`r`nif ""%~1""==""--version"" (echo Mock Vite+ & exit /b 0)`r`nexit /b 0`r__n")
+    Write-Utf8 $vpMock ("@echo off`r`nif ""%~1""==""--version"" (echo Mock Vite+ & exit /b 0)`r`nexit /b 0`r`n")
     $env:VP_BIN_DIR = $mockBin
     $env:PATH = "$mockBin;$mockBin;$env:PATH"
     Refresh-Path
