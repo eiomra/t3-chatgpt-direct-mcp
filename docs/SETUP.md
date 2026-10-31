@@ -1,5 +1,12 @@
 # Laptop setup — ChatGPT Direct Developer MCP
 
+> **Recommended Windows workflow:** Run [`start.ps1`](../start.ps1) from the checked-out overlay; [`bootstrap.ps1`](../bootstrap.ps1) installs the overlay automatically once the repository is publicly downloadable. The launcher copies the developer toolkit, patches `McpHttpServer.ts` imports/layers, fixes the Vite IPv4 proxy, installs dependencies and starts separate Node backend, Vite frontend and ngrok windows. The rest of this page describes the manual integration and troubleshooting path.
+
+> **Server environment:** `start.ps1` saves `enableWrite`/`enableScripts` and passes `T3_DIRECT_MCP_ENABLE_WRITE`/`T3_DIRECT_MCP_ENABLE_EXEC` into the separately launched Node backend process. For first-time setup you can opt in interactively. After setup, run `start.ps1 -EnableWrite -EnableScripts` to enable both (requires a typed confirmation), `start.ps1 -DisableScripts` to disable scripts, or `start.ps1 -ReadOnly` to disable both. Stop the existing backend before changing flags. Script execution is high risk; use trusted project code in an isolated low-privilege environment.
+
+> **ngrok:** Free authenticated ngrok accounts have an automatically assigned persistent dev domain. The launcher uses it and stores the public ChatGPT MCP URL in `%LOCALAPPDATA%\T3DirectMCP\ChatGPT-MCP-URL.txt`. For a chosen ngrok domain, run `start.ps1 -NgrokUrl 'https://your-reserved-domain.ngrok.app'`. OpenAI Secure MCP Tunnel is not yet implemented in the installer.
+
+
 > **Important:** The current repository is an experimental toolkit overlay, not a standalone server or complete T3 fork. These steps are for development/testing. Integration against upstream T3 has **not** been compiled/validated, and risky file/process execution must not be enabled on untrusted workspaces.
 
 ## Product access prerequisite
