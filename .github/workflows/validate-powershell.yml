@@ -47,4 +47,4 @@ jobs:
           }
       - name: Verify T3 environment file sync
         shell: powershell
-        run: .\\tests\\windows-launcher-env.ps1
+        run: .\tests\windows-launcher-env.ps1
