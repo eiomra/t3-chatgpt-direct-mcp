@@ -22,6 +22,24 @@ git -C "$HOME\Desktop\projects\t3-mcp-overlay" pull; & "$HOME\Desktop\projects\t
 
 The launcher detects the sibling `t3code` checkout when present. It installs missing Git/Vite+/ngrok tools when supported by winget, syncs the developer toolkit, patches T3's MCP registration and IPv4 Vite proxy, installs dependencies, typechecks, and starts the backend/web/ngrok in separate windows. On a new ngrok account it prompts for the ngrok auth token (never paste this token into chat). Then the user must complete T3 pairing, register their local project and approve OAuth in ChatGPT Business. These account authorizations cannot safely be bypassed.
 
+### Windows Vite+ dependency installation (`vp` not found in pnpm `prepare`)
+
+The installer handles a Windows PATH mismatch where `vp i` starts correctly from PowerShell, but pnpm's CMD lifecycle script fails with:
+
+`'vp' is not recognized as an internal or external command` (during `vp config --no-agent`).
+
+It now refreshes PATH without repeatedly duplicating machine/user directories and creates a local `node_modules\.bin\vp.cmd` launcher plus a persistent ```%LOCALAPPDATA```%\T3DirectMCP\bin\vp.cmd` fallback pointing to the installed Vite+ executable. It checks that `cmd.exe` can run `vp --version` before `vp i`, and leaves dependency-install scripts enabled (no `--ignore-scripts` bypass).
+
+A failed install does not create the `dependencies-installed.txt` success marker. Re-run the **same installer command** after pulling the latest overlay to retry. First-run write and script choices may be requested again if the previous run failed before settings were saved. For diagnostics:
+
+```powershell
+Get-Command vp -All
+cmd.exe /d /c "where vp"
+cmd.exe /d /c "vp --version"
+```
+
+The repository also includes `tests/windows-launcher-vp-path.ps1`, a Windows regression test for CMD lookup, persistent shims, and repeated PATH initialization.
+
 On first run it **asks whether to allow file writes** (default: no) and, if writes are allowed, whether to enable project-script execution (default: no). The installer saves permissions for the next launch. You can explicitly enable both in the launcher:
 
 ```powershell
