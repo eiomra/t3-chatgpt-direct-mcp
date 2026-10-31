@@ -2,6 +2,30 @@
 
 > **Status: pre-integration prototype.** This is an overlay intended for a private T3 Code checkout, **not** a complete T3 Code distribution and **not** a verified working ChatGPT app. Workspace unit tests pass locally; the overlay has NOT been compiled against the full upstream T3 Code repository or security audited.
 
+## One-command Windows installation
+
+The supported entry point is now **in this repository**: [`bootstrap.ps1`](bootstrap.ps1) downloads the overlay to `%LOCALAPPDATA%\T3DirectMCP`; [`start.ps1`](start.ps1) installs and starts the local services.
+
+**After this repository (or an equivalent release) is made publicly downloadable**, run **one PowerShell command** on a new Windows computer:
+
+```powershell
+irm https://raw.githubusercontent.com/eiomra/t3-chatgpt-direct-mcp/main/bootstrap.ps1 | iex
+```
+
+Use the same command on subsequent launches. It reuses the installed files and processes. Always inspect remote PowerShell scripts before executing them, especially on business workstations. **The repository is currently private**, so the public command is not yet usable by unauthenticated Business users; publishing a verified release or changing repository visibility is a separate owner decision.
+
+For the existing developer checkout (private repo), first pull the latest overlay and run its script:
+
+```powershell
+git -C "$HOME\Desktop\projects\t3-mcp-overlay" pull; & "$HOME\Desktop\projects\t3-mcp-overlay\start.ps1"
+```
+
+The launcher detects the sibling `t3code` checkout when present. It installs missing Git/Vite+/ngrok tools when supported by winget, syncs the developer toolkit, patches T3's MCP registration and IPv4 Vite proxy, installs dependencies, typechecks, and starts the backend/web/ngrok in separate windows. On a new ngrok account it prompts for the ngrok auth token (never paste this token into chat). Then the user must complete T3 pairing, register their local project and approve OAuth in ChatGPT Business. These account authorizations cannot safely be bypassed.
+
+It starts **read-only**. An owner can explicitly opt in to file writes by invoking `start.ps1 -EnableWrite` and granting the MCP connection Full access; the execution tool remains disabled because npm scripts can run arbitrary code. Files and secrets are restricted by the prototype toolkit, but it is **not production security audited**. Each business installs its own T3 server and connects to its own projects; the installer does not give customers access to each other's files.
+
+At present the installer uses **ngrok** as its verified tunnel. OpenAI Secure MCP Tunnel is a better long-term private transport but is not yet integrated with T3's browser-based OAuth approval flow in this repository. This is a development launcher, not a signed desktop app or a completed public-distribution package.
+
 ## Goal
 
 Use normal ChatGPT as the only model. The T3 Code MCP endpoint is an authenticated tool server on the laptop. It does not launch Codex/Claude/OpenCode for development tasks.
