@@ -5,10 +5,13 @@
  * paths are denied. An OS sandbox is still recommended for untrusted projects.
  */
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- pure Node helper; pending Effect migration.
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Node helper; migrate to Effect later.
 import { createHash, randomUUID } from "node:crypto";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- pure Node helper; pending Effect migration.
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Node helper; migrate to Effect later.
 import * as fs from "node:fs/promises";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- pure Node helper; pending Effect migration.
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Node helper; migrate to Effect later.
 import * as path from "node:path";
 
 export class WorkspaceError extends Error {
