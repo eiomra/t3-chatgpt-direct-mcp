@@ -108,6 +108,78 @@ function Ensure-Prerequisites {
         Require-Command 'ngrok' 'ngrok' 'https://ngrok.com/download/windows'
     }
 }
+function Ensure-VpLifecycleCommand([string]$ServerRoot) {
+    # pnpm invokes root lifecycle scripts (including "prepare") through cmd.exe.
+    # Some Windows Vite+ installations work from PowerShell, but cmd.exe
+    # in a package-manager child process cannot find "vp".
+    # Add a local .bin\vp.cmd shim without suppressing dependency scripts.
+    Refresh-Path
+    $candidates = @(
+        $(if ($env:VP_BIN_DIR) { Join-Path $env:VP_BIN_DIR 'vp.exe' })
+        $(if ($env:VP_HOME) { Join-Path (Join-Path $env:VP_HOME 'bin') 'vp.exe' })
+        (Join-Path $env:LOCALAPPDATA 'vite-plus\bin\vp.exe')
+        (Join-Path $env:USERPROFILE '.vite-plus\bin\vp.exe')
+    )
+    $cli = $null
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            $cli = (Resolve-Path -LiteralPath $candidate).Path
+            break
+        }
+    }
+    if (-not $cli) {
+        foreach ($item in @(Get-Command -Name 'vp.exe' -All -ErrorAction SilentlyContinue)) {
+            if ($item.CommandType -eq 'Application' -and
+                (Test-Path -LiteralPath $item.Source -PathType Leaf)) {
+                $cli = $item.Source
+                break
+            }
+        }
+    }
+    if (-not $cli) {
+        # A real Windows vp.cmd shim also works. Do not use PS-only aliases.
+        foreach ($item in @(Get-Command -Name 'vp.cmd' -All -ErrorAction SilentlyContinue)) {
+            if ($item.CommandType -eq 'Application' -and
+                (Test-Path -LiteralPath $item.Source -PathType Leaf)) {
+                $cli = $item.Source
+                break
+            }
+        }
+    }
+    if (-not $cli) {
+        Fail "Vite+ works in PowerShell but vp.exe/vp.cmd was not found for CMD. Run 'Get-Command vp -All' and 'where.exe vp'."
+    }
+    if ($cli -match '[\r\n"]') { Fail "Unsafe Vite+ executable path: $cli" }
+
+    $projectBin = Join-Path $ServerRoot 'node_modules\.bin'
+    if (-not (Test-Path -LiteralPath $projectBin)) {
+        New-Item -ItemType Directory -Path $projectBin -Force | Out-Null
+    }
+    $shimFile = Join-Path $projectBin 'vp.cmd'
+    if (-not (Test-Path -LiteralPath $shimFile)) {
+        $prefix = if ([System.IO.Path]::GetExtension($cli) -ieq '.cmd') { 'call ' } else { '' }
+        $shimText = "@echo off`r`n" + $prefix + '"' + $cli + '" %*' + "`r`nexit /b %errorlevel%`r`n"
+        Write-Utf8 $shimFile $shimText
+        Info 'Created a project-local vp.cmd shim for pnpm lifecycle scripts.'
+    } else {
+        Info 'Reusing the existing project-local vp.cmd shim.'
+    }
+
+    # Confirm command resolution through the SAME shell used by pnpm.
+    $originalPath = $env:PATH
+    try {
+        $env:PATH = "$projectBin;$env:PATH"
+        & cmd.exe /d /c 'vp --version >NUL 2>NUL'
+        if ($LASTEXITCODE -ne 0) {
+            Fail "cmd.exe cannot run vp from $projectBin. Check the Vite+ installation before installing dependencies."
+        }
+    } finally {
+        $env:PATH = $originalPath
+    }
+    $env:PATH = "$projectBin;$env:PATH"
+    Info 'Verified that cmd.exe can run vp for pnpm prepare scripts.'
+}
+
 function Ensure-Checkout([string]$Directory, [string]$Remote, [string]$Label) {
     if (Test-Path (Join-Path $Directory '.git')) {
         Info "Reusing $Label at $Directory"
@@ -488,10 +560,15 @@ $dependenciesMarker = Join-Path $InstallRoot 'dependencies-installed.txt'
 $typecheckMarker = Join-Path $InstallRoot 'typechecked.txt'
 if ((-not (Test-Path $nodeModules)) -or (-not (Test-Path $dependenciesMarker))) {
     Info 'Installing T3 dependencies with vp install (first run).'
+    Ensure-VpLifecycleCommand $T3Path
     Push-Location $T3Path
     try {
         & vp i
-        if ($LASTEXITCODE -ne 0) { Fail "vp i failed (exit $LASTEXITCODE)." }
+        if ($LASTEXITCODE -ne 0) {
+            $installExit = $LASTEXITCODE
+            $cmdLookup = (& cmd.exe /d /c 'where vp 2>NUL') -join ', '
+            Fail "vp i failed (exit $installExit). cmd.exe resolves vp as: $cmdLookup. Inspect the pnpm prepare output above."
+        }
         Write-Utf8 $dependenciesMarker (Get-Date -Format o)
     } finally { Pop-Location }
 }
