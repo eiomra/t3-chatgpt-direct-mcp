@@ -1,0 +1,14 @@
+# Manual integration into apps/server/src/mcp/McpHttpServer.ts
+# Use a separate commit and inspect existing code; do not copy this text as TS.
+
+# Add near the other toolkit imports:
+import { DeveloperToolkit } from "./toolkits/developer/tools.ts";
+import * as DeveloperHandlers from "./toolkits/developer/handlers.ts";
+
+# Add near the layer registration declarations:
+export const layerDeveloperToolkit = toolkitRegistration(DeveloperToolkit, DeveloperHandlers.layer);
+
+# Add layerDeveloperToolkit to the Layer.mergeAll(...) arguments of `export const layerTools`.
+
+# IMPORTANT: Verify types, tests and auth behavior against the upstream T3 commit used.
+# This overlay intentionally does not patch upstream files automatically.

@@ -1,0 +1,13 @@
+{
+  "name": "t3-chatgpt-direct-mcp-overlay",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Experimental developer toolkit overlay for T3 Code MCP server",
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-strip-types --test tests/*.test.ts"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
