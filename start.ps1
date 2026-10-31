@@ -164,6 +164,48 @@ function Apply-Overlay([string]$ServerRoot, [string]$PatchRoot) {
         Fail 'Upstream Vite proxy target changed: inspect apps/web/vite.config.ts before continuing.'
     }
 }
+function Sync-McpServerEnvironment([string]$T3Root, [bool]$WriteEnabled, [bool]$ExecEnabled) {
+    # T3's scripts/dev-runner.ts reads repo .env.local and passes values to Node.
+    # Thus CMD, PowerShell and other terminal launches inherit these flags.
+    $envFile = Join-Path $T3Root '.env.local'
+    $previous = if (Test-Path -LiteralPath $envFile) {
+        [System.IO.File]::ReadAllText($envFile)
+    } else { '' }
+    $begin = '# >>> T3 Direct MCP managed environment >>>'
+    $end = '# <<< T3 Direct MCP managed environment <<<'
+    if ($previous.Contains($begin) -ne $previous.Contains($end)) {
+        Fail "Incomplete managed environment section in $envFile. Repair the markers manually before rerunning."
+    }
+    $pattern = '(?ms)^# >>> T3 Direct MCP managed environment >>>\r?\n.*?^# <<< T3 Direct MCP managed environment <<<[ \t]*(?:\r?\n)?'
+    $clean = [regex]::Replace($previous, $pattern, '')
+    # Remove only duplicates of our two keys; preserve other .env.local entries.
+    $duplicatePattern = '(?m)^[ \t]*(?:export[ \t]+)?T3_DIRECT_MCP_ENABLE_(?:WRITE|EXEC)[ \t]*=[^\r\n]*(?:\r?\n|$)'
+    $clean = [regex]::Replace($clean, $duplicatePattern, '')
+    $prefix = if ([string]::IsNullOrWhiteSpace($clean)) { '' } else { $clean.TrimEnd("`r", "`n") + "`r`n`r`n" }
+    $writeValue = if ($WriteEnabled) { '1' } else { '0' }
+    $execValue = if ($ExecEnabled) { '1' } else { '0' }
+    $managed = @(
+        $begin,
+        "T3_DIRECT_MCP_ENABLE_WRITE=$writeValue",
+        "T3_DIRECT_MCP_ENABLE_EXEC=$execValue",
+        $end,
+        ''
+    ) -join "`r`n"
+    $updated = $prefix + $managed
+    if ($updated -eq $previous) {
+        Info "Node MCP environment is already configured in $envFile (WRITE=$writeValue EXEC=$execValue)."
+        return
+    }
+    if (Test-Tcp $BackendPort) {
+        Fail "Node backend already running on $BackendPort. Stop it before changing $envFile so permissions stay in sync."
+    }
+    if ($previous -and -not (Test-Path -LiteralPath "$envFile.before-direct-mcp.bak")) {
+        Copy-Item -LiteralPath $envFile -Destination "$envFile.before-direct-mcp.bak"
+    }
+    Write-Utf8 $envFile $updated
+    Info "Saved Node MCP environment in $envFile (WRITE=$writeValue EXEC=$execValue)."
+}
+
 function Test-Tcp([int]$Port) {
     $client = New-Object System.Net.Sockets.TcpClient
     try {
@@ -397,6 +439,9 @@ if ($flagsChanged -and (Test-Tcp $BackendPort)) {
 if (-not $existing -and (Test-Tcp $BackendPort)) {
     Fail "A backend is already listening on $BackendPort. Stop the manually started T3 server before first use of this launcher; its Node environment variables cannot be verified."
 }
+# Persist flags in T3's gitignored .env.local. T3's own dev runner loads them
+# regardless of the terminal used for direct 'vp run dev:server' launches.
+Sync-McpServerEnvironment $T3Path ([bool]$EnableWrite) ([bool]$EnableScripts)
 Write-Utf8 $settingsFile ($settings | ConvertTo-Json -Depth 3)
 
 $backendUrl = "http://127.0.0.1:$BackendPort/.well-known/oauth-authorization-server"
@@ -488,5 +533,6 @@ if ($public) {
 Write-Host ''
 Write-Host 'Next: finish T3 browser pairing, register your own local project, and add the MCP URL in the ChatGPT Business workspace.'
 Write-Host "Permissions in the launched Node server: file writing=$($settings.enableWrite), scripts=$($settings.enableScripts)."
+Write-Host "T3 standalone Node launches load the same flags from the T3 .env.local file."
 Write-Host 'ChatGPT still needs Full access OAuth approval for these MCP actions. Script execution should only be used with trusted workspaces.'
 Write-Host 'Subsequent launches reuse this installation. Close the separate service windows to stop it.'
