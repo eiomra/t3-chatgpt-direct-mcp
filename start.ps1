@@ -181,7 +181,8 @@ function Sync-McpServerEnvironment([string]$T3Root, [bool]$WriteEnabled, [bool]$
     # Remove only duplicates of our two keys; preserve other .env.local entries.
     $duplicatePattern = '(?m)^[ \t]*(?:export[ \t]+)?T3_DIRECT_MCP_ENABLE_(?:WRITE|EXEC)[ \t]*=[^\r\n]*(?:\r?\n|$)'
     $clean = [regex]::Replace($clean, $duplicatePattern, '')
-    $prefix = if ([string]::IsNullOrWhiteSpace($clean)) { '' } else { $clean.TrimEnd("`r", "`n") + "`r`n`r`n" }
+    $clean = [regex]::Replace($clean, '[\r\n]+$', '')
+    $prefix = if ([string]::IsNullOrWhiteSpace($clean)) { '' } else { $clean + "`r`n`r`n" }
     $writeValue = if ($WriteEnabled) { '1' } else { '0' }
     $execValue = if ($ExecEnabled) { '1' } else { '0' }
     $managed = @(
