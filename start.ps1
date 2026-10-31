@@ -23,7 +23,9 @@ param(
     [string]$OverlayPath = '',
     [switch]$EnableWrite,
     [switch]$EnableScripts,
+    [switch]$DisableScripts,
     [switch]$ReadOnly,
+    [string]$NgrokUrl = '',
     [switch]$SkipDependencyInstall,
     [ValidateSet('main', 'server', 'web', 'ngrok')][string]$Component = 'main'
 )
@@ -199,12 +201,25 @@ function Run-Component([string]$Name) {
     Refresh-Path
     if ($Name -eq 'ngrok') {
         Info 'Starting ngrok on local Vite port 5733. Leave this window open.'
-        & ngrok http 5733
+        $fixedUrl = [string]$settings.ngrokUrl
+        if ($fixedUrl) {
+            Info "Using configured ngrok domain: $fixedUrl"
+            & ngrok http --url $fixedUrl 5733
+        } else {
+            # Free ngrok accounts automatically reuse their assigned, persistent dev domain.
+            & ngrok http 5733
+        }
     } else {
         Set-Location ([string]$settings.t3Path)
         Info "Starting $Name. Leave this window open. Ctrl+C stops it."
-        if ($Name -eq 'server') { & vp run dev:server }
-        elseif ($Name -eq 'web') { & vp run dev:web }
+        if ($Name -eq 'server') {
+            Info "Node MCP permissions: WRITE=$env:T3_DIRECT_MCP_ENABLE_WRITE EXEC=$env:T3_DIRECT_MCP_ENABLE_EXEC"
+            # Both variables are set on this PowerShell process BEFORE it starts Node.
+            # The spawned Vite+ process and the MCP HTTP server inherit these flags.
+            & vp run dev:server
+        } elseif ($Name -eq 'web') {
+            & vp run dev:web
+        }
     }
     return
 }
@@ -260,13 +275,6 @@ if ($Component -ne 'main') {
     Run-Component $Component
     return
 }
-if ($EnableWrite -and $ReadOnly) { Fail 'Choose either -EnableWrite or -ReadOnly.' }
-if ($EnableScripts -and -not $EnableWrite) {
-    Fail 'Enabling project scripts also requires -EnableWrite. Project scripts can execute arbitrary code.'
-}
-if ($EnableScripts) {
-    Fail 'Script execution is intentionally not enabled by this bootstrap: it requires OS sandboxing before distribution.'
-}
 New-Item -ItemType Directory -Path $InstallRoot -Force | Out-Null
 $InstallRoot = (Resolve-Path $InstallRoot).Path
 $settingsFile = Join-Path $InstallRoot 'settings.json'
@@ -285,13 +293,48 @@ if (-not $T3Path) {
     }
 }
 $T3Path = [System.IO.Path]::GetFullPath($T3Path)
+if ($EnableWrite -and $ReadOnly) { Fail 'Choose either -EnableWrite or -ReadOnly.' }
+if ($EnableScripts -and ($ReadOnly -or $DisableScripts)) {
+    Fail 'Choose either -EnableScripts or -ReadOnly/-DisableScripts.'
+}
 if ($existing -and $existing.enableWrite -and -not $ReadOnly) { $EnableWrite = $true }
-if ($ReadOnly) { $EnableWrite = $false }
+if ($existing -and $existing.PSObject.Properties['enableScripts'] -and $existing.enableScripts -and -not ($ReadOnly -or $DisableScripts)) {
+    $EnableScripts = $true
+}
+if ($ReadOnly) { $EnableWrite = $false; $EnableScripts = $false }
+if ($DisableScripts) { $EnableScripts = $false }
 if (-not $existing -and -not $EnableWrite -and -not $ReadOnly) {
     Write-Host ''
     Write-Warning 'This direct-code-editing toolkit is experimental and has not been security audited.'
     $answer = Read-Host 'Allow authorized ChatGPT clients to edit registered project files? (yes/NO)'
     if ($answer -match '^(?i:y|yes)$') { $EnableWrite = $true }
+}
+if (-not $existing -and $EnableWrite -and -not $EnableScripts) {
+    Write-Warning 'Project scripts (test/build/lint/typecheck) can execute arbitrary code with this Windows account privileges.'
+    $answer = Read-Host 'Enable script execution as well? (yes/NO)'
+    if ($answer -match '^(?i:y|yes)$') { $EnableScripts = $true }
+}
+if ($EnableScripts -and -not $EnableWrite) {
+    Fail 'Script execution requires file writing. Approve file writing or use -EnableWrite -EnableScripts.'
+}
+$priorScripts = ($existing -and $existing.PSObject.Properties['enableScripts'] -and $existing.enableScripts)
+if ($EnableScripts -and -not $priorScripts) {
+    Write-Warning 'DANGER: Allowed package.json scripts execute as your Windows account, even when invoked remotely through MCP.'
+    Write-Warning 'Use only trusted registered projects, run as a low-privilege user, and isolate this server in a sandbox before enabling for other users.'
+    $accept = Read-Host 'To confirm local script execution, type ENABLE SCRIPTS'
+    if ($accept -cne 'ENABLE SCRIPTS') { Fail 'Script execution was not enabled.' }
+}
+$selectedNgrokUrl = if ($NgrokUrl) { $NgrokUrl.Trim().TrimEnd('/') }
+                    elseif ($existing -and $existing.PSObject.Properties['ngrokUrl']) { [string]$existing.ngrokUrl }
+                    else { '' }
+if ($selectedNgrokUrl) {
+    $uri = $null
+    if (-not [uri]::TryCreate($selectedNgrokUrl, [UriKind]::Absolute, [ref]$uri) -or
+        $uri.Scheme -ne 'https' -or $uri.Port -ne 443 -or $uri.AbsolutePath -ne '/' -or
+        $uri.Query -or $uri.Fragment -or $uri.UserInfo -or $uri.Host -notmatch '^[A-Za-z0-9.-]+$') {
+        Fail 'NgrokUrl must be a full HTTPS origin, e.g. https://my-domain.ngrok-free.dev (no path/query).'
+    }
+    $selectedNgrokUrl = $uri.GetLeftPart([System.UriPartial]::Authority)
 }
 
 Info 'One-time setup checks: Git, Vite+, ngrok (if selected), T3 Code, direct-MCP overlay.'
@@ -337,8 +380,16 @@ $settings = [ordered]@{
     t3Path       = $T3Path
     overlayPath  = $OverlayPath
     enableWrite  = [bool]$EnableWrite
-    enableScripts = $false
+    enableScripts = [bool]$EnableScripts
     ngrokHost    = if ($existing) { [string]$existing.ngrokHost } else { '' }
+    ngrokUrl     = $selectedNgrokUrl
+}
+$flagsChanged = $existing -and (([bool]$existing.enableWrite -ne [bool]$EnableWrite) -or ([bool]$existing.enableScripts -ne [bool]$EnableScripts))
+if ($flagsChanged -and (Test-Tcp $BackendPort)) {
+    Fail "The Node backend is already listening on $BackendPort but its permissions have changed. Stop its terminal (Ctrl+C) and rerun this command so Node starts with the requested WRITE/EXEC flags."
+}
+if (-not $existing -and (Test-Tcp $BackendPort)) {
+    Fail "A backend is already listening on $BackendPort. Stop the manually started T3 server before first use of this launcher; its Node environment variables cannot be verified."
 }
 Write-Utf8 $settingsFile ($settings | ConvertTo-Json -Depth 3)
 
@@ -377,6 +428,12 @@ if ($Tunnel -eq 'ngrok') {
     }
     $hostName = ([uri]$public).DnsSafeHost
     if ($hostName -notmatch '^[a-zA-Z0-9.-]+$') { Fail 'ngrok returned an invalid hostname.' }
+    if ($selectedNgrokUrl -and $public.TrimEnd('/') -ne $selectedNgrokUrl) {
+        Fail "ngrok returned $public, but your configured static URL is $selectedNgrokUrl. Stop the mismatched tunnel and rerun."
+    }
+    if ($existing -and $existing.ngrokHost -and $existing.ngrokHost -ne $hostName) {
+        Write-Warning "The ngrok hostname changed from $($existing.ngrokHost) to $hostName. Update the MCP connection URL in ChatGPT if necessary."
+    }
     if ($settings.ngrokHost -ne $hostName) {
         $settings.ngrokHost = $hostName
         Write-Utf8 $settingsFile ($settings | ConvertTo-Json -Depth 3)
@@ -417,5 +474,6 @@ if ($public) {
 }
 Write-Host ''
 Write-Host 'Next: finish T3 browser pairing, register your own local project, and add the MCP URL in the ChatGPT Business workspace.'
-Write-Host 'Tool writing additionally requires T3 Full access OAuth. Script execution stays disabled by this installer.'
+Write-Host "Permissions in the launched Node server: file writing=$($settings.enableWrite), scripts=$($settings.enableScripts)."
+Write-Host 'ChatGPT still needs Full access OAuth approval for these MCP actions. Script execution should only be used with trusted workspaces.'
 Write-Host 'Subsequent launches reuse this installation. Close the separate service windows to stop it.'
