@@ -91,6 +91,29 @@ For a specific ngrok reserved/custom URL (available on qualifying paid plans), s
 
 That URL is remembered for later runs. If the hostname unexpectedly changes, the launcher warns that you may need to update ChatGPT and requires the frontend to be restarted before accepting the new host. If you use a different ngrok account, its assigned free dev domain will also be different.
 
+### Public OAuth discovery warning after successful startup
+
+A working backend and Vite frontend are not enough to prove the external ChatGPT OAuth flow. The launcher validates both public discovery endpoints:
+
+```text
+https://YOUR-NGROK-DOMAIN/.well-known/oauth-protected-resource/mcp
+https://YOUR-NGROK-DOMAIN/.well-known/oauth-authorization-server
+```
+
+For the first response, `resource` must be the public `https://.../mcp` URL. The second response must advertise the public HTTPS `issuer` and OAuth endpoints. A previous launcher accessed `$metadata.resource` unconditionally, causing a misleading PowerShell StrictMode error when ngrok or Vite returned HTML rather than the expected JSON.
+
+The updated launcher checks `Content-Type`, reports a short response preview for unexpected HTML, checks the required metadata fields and tries a **diagnostic-only** fallback with the `ngrok-skip-browser-warning` header. A fallback-only success **does not** establish that ordinary browsers or ChatGPT OAuth approval work; it shows the normal request may be blocked by ngrok's browser warning.
+
+Use the following commands without any special ngrok bypass headers to verify the real public response:
+
+```powershell
+curl.exe -i https://YOUR-NGROK-DOMAIN/.well-known/oauth-protected-resource/mcp
+curl.exe -i https://YOUR-NGROK-DOMAIN/.well-known/oauth-authorization-server
+```
+
+Both must return HTTP 200 with JSON advertising the **public** HTTPS origin. If you receive HTML, check whether it's the ngrok browser warning page or the Vite SPA fallback before reconnecting ChatGPT. The fix is in `start.ps1` and includes an offline PowerShell regression test in `tests/windows-launcher-oauth.ps1`.
+
+
 **Security:** npm scripts can execute arbitrary code with the Windows user's privileges, even when ChatGPT invokes them remotely. Do not enable execution for untrusted projects or deploy this as a public production service without sandboxing, project allowlists, security review and audit logging. Each business installs its own T3 server and connects to its own registered local projects.
 
 OpenAI Secure MCP Tunnel is an alternative private transport, but it is not yet integrated and verified with T3's browser-based OAuth approval page in this launcher. This remains a development installer, not a signed distribution-ready desktop app.
