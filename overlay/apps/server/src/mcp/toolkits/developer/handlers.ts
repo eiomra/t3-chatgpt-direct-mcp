@@ -21,8 +21,9 @@ const operation = <A>(invoke: () => Promise<A>) =>
     }),
   });
 
-const projectRoot = (projectId: Parameters<Project.ProjectService["Service"]["getById"]>[0]) =>
-  Effect.gen(function* () {
+const projectRoot = Effect.fn("developer.projectRoot")(function* (
+  projectId: Parameters<Project.ProjectService["Service"]["getById"]>[0],
+) {
     yield* readCaller();
     const projects = yield* Project.ProjectService;
     const result = yield* projects.getById(projectId).pipe(Effect.mapError(unavailable));
@@ -33,7 +34,7 @@ const projectRoot = (projectId: Parameters<Project.ProjectService["Service"]["ge
       });
     }
     return result.value.workspaceRoot;
-  });
+});
 
 const requireOptIn = (name: "T3_DIRECT_MCP_ENABLE_WRITE" | "T3_DIRECT_MCP_ENABLE_EXEC") =>
   process.env[name] === "1"
