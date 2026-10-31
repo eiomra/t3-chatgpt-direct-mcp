@@ -42,18 +42,34 @@ $WebPort = 5733
 function Info([string]$Message) { Write-Host "[T3 Direct MCP] $Message" -ForegroundColor Cyan }
 function Fail([string]$Message) { throw "[T3 Direct MCP] $Message" }
 function Refresh-Path {
-    $env:PATH = [Environment]::GetEnvironmentVariable('PATH', 'Machine') + ';' +
-      [Environment]::GetEnvironmentVariable('PATH', 'User') + ';' + $env:PATH
-    foreach ($entry in @(
-        (Join-Path $env:LOCALAPPDATA 'vite-plus\bin'),
-        (Join-Path $env:USERPROFILE '.local\bin'),
-        'C:\Program Files\Git\cmd',
+    # Rebuilding PATH by prepending Machine+User on every call grows without bound.
+    # cmd.exe (used by package-manager lifecycle scripts) needs a short, reliable PATH.
+    $groups = @(
+        $env:VP_BIN_DIR
+        $(if ($env:VP_HOME) { Join-Path $env:VP_HOME 'bin' })
+        (Join-Path $env:LOCALAPPDATA 'vite-plus\bin')
+        (Join-Path $env:USERPROFILE '.vite-plus\bin')
+        (Join-Path $env:USERPROFILE '.local\bin')
+        'C:\Program Files\Git\cmd'
         'C:\Program Files\nodejs'
-    )) {
-        if ((Test-Path $entry) -and (($env:PATH -split ';') -notcontains $entry)) {
-            $env:PATH = "$entry;$env:PATH"
+        $env:PATH
+        [Environment]::GetEnvironmentVariable('PATH', 'User')
+        [Environment]::GetEnvironmentVariable('PATH', 'Machine')
+    )
+    $seen = @{}
+    $entries = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($group in $groups) {
+        if (-not $group) { continue }
+        foreach ($part in ([string]$group -split ';')) {
+            $entry = $part.Trim().Trim('"')
+            if (-not $entry) { continue }
+            $key = $entry.TrimEnd([char]'\')
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+            $entries.Add($entry)
         }
     }
+    $env:PATH = $entries -join ';'
 }
 function Require-Command([string]$Name, [string]$Package, [string]$Source) {
     Refresh-Path
