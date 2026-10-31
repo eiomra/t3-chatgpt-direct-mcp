@@ -50,6 +50,7 @@ function Refresh-Path {
         (Join-Path $env:LOCALAPPDATA 'vite-plus\bin')
         (Join-Path $env:USERPROFILE '.vite-plus\bin')
         (Join-Path $env:USERPROFILE '.local\bin')
+        $(if ($InstallRoot) { Join-Path $InstallRoot 'bin' })
         'C:\Program Files\Git\cmd'
         'C:\Program Files\nodejs'
         $env:PATH
@@ -151,33 +152,54 @@ function Ensure-VpLifecycleCommand([string]$ServerRoot) {
     }
     if ($cli -match '[\r\n"]') { Fail "Unsafe Vite+ executable path: $cli" }
 
+    $prefix = if ([System.IO.Path]::GetExtension($cli) -ieq '.cmd') { 'call ' } else { '' }
+    $shimText = "@echo off`r`nREM Managed by T3 Direct MCP`r`n" + $prefix + '"' + $cli + '" %*' + "`r`nexit /b %errorlevel%`r__n"
+
+    # Create a stable fallback outside node_modules: package managers are
+    # allowed to recreate node_modules\.bin while installing dependencies.
+    $launcherBin = Join-Path $InstallRoot 'bin'
+    if (-not (Test-Path -LiteralPath $launcherBin)) {
+        New-Item -ItemType Directory -Path $launcherBin -Force | Out-Null
+    }
+    $launcherShim = Join-Path $launcherBin 'vp.cmd'
+    $previousLauncher = if (Test-Path -LiteralPath $launcherShim) {
+        [System.IO.File]::ReadAllText($launcherShim)
+    } else { '' }
+    if ($previousLauncher -ne $shimText) {
+        Write-Utf8 $launcherShim $shimText
+        Info 'Created/refreshed the persistent Vite+ CMD shim for child processes.'
+    }
+
     $projectBin = Join-Path $ServerRoot 'node_modules\.bin'
     if (-not (Test-Path -LiteralPath $projectBin)) {
         New-Item -ItemType Directory -Path $projectBin -Force | Out-Null
     }
     $shimFile = Join-Path $projectBin 'vp.cmd'
-    if (-not (Test-Path -LiteralPath $shimFile)) {
-        $prefix = if ([System.IO.Path]::GetExtension($cli) -ieq '.cmd') { 'call ' } else { '' }
-        $shimText = "@echo off`r`n" + $prefix + '"' + $cli + '" %*' + "`r`nexit /b %errorlevel%`r`n"
-        Write-Utf8 $shimFile $shimText
-        Info 'Created a project-local vp.cmd shim for pnpm lifecycle scripts.'
+    $priorProjectShim = if (Test-Path -LiteralPath $shimFile) {
+        [System.IO.File]::ReadAllText($shimFile)
+    } else { '' }
+    if (-not $priorProjectShim -or $priorProjectShim.Contains('REM Managed by T3 Direct MCP')) {
+        if ($priorProjectShim -ne $shimText) {
+            Write-Utf8 $shimFile $shimText
+            Info 'Created/refreshed the project-local vp.cmd shim for pnpm prepare.'
+        }
     } else {
-        Info 'Reusing the existing project-local vp.cmd shim.'
+        Info 'Preserving an existing Vite+ package-provided vp.cmd shim.'
     }
 
     # Confirm command resolution through the SAME shell used by pnpm.
     $originalPath = $env:PATH
     try {
-        $env:PATH = "$projectBin;$env:PATH"
+        $env:PATH = "$projectBin;$launcherBin;$env:PATH"
         & cmd.exe /d /c 'vp --version >NUL 2>NUL'
         if ($LASTEXITCODE -ne 0) {
-            Fail "cmd.exe cannot run vp from $projectBin. Check the Vite+ installation before installing dependencies."
+            Fail "cmd.exe cannot run vp. Check Vite+ and the CMD shims in $launcherBin and $projectBin."
         }
     } finally {
         $env:PATH = $originalPath
     }
-    $env:PATH = "$projectBin;$env:PATH"
-    Info 'Verified that cmd.exe can run vp for pnpm prepare scripts.'
+    $env:PATH = "$projectBin;$launcherBin;$env:PATH"
+    Info 'Verified cmd.exe can run vp for pnpm prepare, with a stable fallback shim.'
 }
 
 function Ensure-Checkout([string]$Directory, [string]$Remote, [string]$Label) {
