@@ -140,11 +140,18 @@ function Ensure-VpLifecycleCommand([string]$ServerRoot) {
     if (-not $cli) {
         # A real Windows vp.cmd shim also works. Do not use PS-only aliases.
         foreach ($item in @(Get-Command -Name 'vp.cmd' -All -ErrorAction SilentlyContinue)) {
-            if ($item.CommandType -eq 'Application' -and
-                (Test-Path -LiteralPath $item.Source -PathType Leaf)) {
-                $cli = $item.Source
-                break
+            if ($item.CommandType -ne 'Application' -or
+                -not (Test-Path -LiteralPath $item.Source -PathType Leaf)) {
+                continue
             }
+            $projectShim = Join-Path $ServerRoot 'node_modules\.bin\vp.cmd'
+            $installerShim = Join-Path (Join-Path $InstallRoot 'bin') 'vp.cmd'
+            # Never generate a managed shim that calls itself on repeat runs.
+            if ($item.Source -ieq $projectShim -or $item.Source -ieq $installerShim) {
+                continue
+            }
+            $cli = $item.Source
+            break
         }
     }
     if (-not $cli) {
