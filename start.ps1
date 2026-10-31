@@ -196,6 +196,41 @@ function Apply-Overlay([string]$ServerRoot, [string]$PatchRoot) {
         Fail 'Upstream Vite proxy target changed: inspect apps/web/vite.config.ts before continuing.'
     }
 }
+function Configure-StableT3Server([string]$T3Root, [bool]$WatchEnabled) {
+    # T3's root 'vp run dev:server' runs package.json's "dev" command.
+    # No-watch mode keeps Node alive for long ChatGPT MCP sessions.
+    $pkgFile = Join-Path $T3Root 'apps\server\package.json'
+    if (-not (Test-Path -LiteralPath $pkgFile)) { Fail "Missing T3 server package: $pkgFile" }
+    $current = [System.IO.File]::ReadAllText($pkgFile)
+    $watch = '"dev": "node --watch --watch-path=src --watch-path=../../packages --watch-path=package.json src/bin.ts",'
+    $stable = '"dev": "node src/bin.ts",'
+    $want = if ($WatchEnabled) { $watch } else { $stable }
+    $other = if ($WatchEnabled) { $stable } else { $watch }
+    if ($current.Contains($want)) {
+        if ($WatchEnabled) {
+            Info 'Server is in hot-reload mode. File changes may restart Node and interrupt MCP calls.'
+        } else {
+            Info 'Server is in stable mode: no Node file watcher will restart it.'
+        }
+        return
+    }
+    if (-not $current.Contains($other)) {
+        Fail 'T3 server dev script differs from the known upstream format. Refusing to edit package.json. Review apps/server/package.json manually.'
+    }
+    if (Test-Tcp $BackendPort) {
+        Fail "The T3 backend is already running on $BackendPort. Stop it before changing watch mode."
+    }
+    if (-not (Test-Path -LiteralPath "$pkgFile.before-direct-mcp.bak")) {
+        Copy-Item -LiteralPath $pkgFile -Destination "$pkgFile.before-direct-mcp.bak"
+    }
+    Write-Utf8 $pkgFile ($current.Replace($other, $want))
+    if ($WatchEnabled) {
+        Info 'Restored Node hot reload in apps/server/package.json.'
+    } else {
+        Info 'Disabled Node watch mode in apps/server/package.json for stable MCP sessions.'
+    }
+}
+
 function Sync-McpServerEnvironment([string]$T3Root, [bool]$WriteEnabled, [bool]$ExecEnabled) {
     # T3's scripts/dev-runner.ts reads repo .env.local and passes values to Node.
     # Thus CMD, PowerShell and other terminal launches inherit these flags.
@@ -372,6 +407,11 @@ if (-not $T3Path) {
     }
 }
 $T3Path = [System.IO.Path]::GetFullPath($T3Path)
+if ($WatchServer -and $StableServer) { Fail 'Choose either -WatchServer or -StableServer.' }
+$watchServerEnabled = if ($WatchServer) { $true }
+                      elseif ($StableServer) { $false }
+                      elseif ($existing -and $existing.PSObject.Properties['watchServer']) { [bool]$existing.watchServer }
+                      else { $false }
 if ($EnableWrite -and $ReadOnly) { Fail 'Choose either -EnableWrite or -ReadOnly.' }
 if ($EnableScripts -and ($ReadOnly -or $DisableScripts)) {
     Fail 'Choose either -EnableScripts or -ReadOnly/-DisableScripts.'
@@ -425,6 +465,7 @@ if (-not (Test-Path (Join-Path $OverlayPath 'overlay\apps\server\src\mcp\toolkit
     Ensure-Checkout $OverlayPath $OverlayRemote 'direct-MCP overlay'
 } else { Info "Using direct-MCP overlay from $OverlayPath" }
 Apply-Overlay $T3Path $OverlayPath
+Configure-StableT3Server $T3Path ([bool]$watchServerEnabled)
 $nodeModules = Join-Path $T3Path 'node_modules'
 $dependenciesMarker = Join-Path $InstallRoot 'dependencies-installed.txt'
 $typecheckMarker = Join-Path $InstallRoot 'typechecked.txt'
@@ -462,6 +503,7 @@ $settings = [ordered]@{
     overlayPath  = $OverlayPath
     enableWrite  = [bool]$EnableWrite
     enableScripts = [bool]$EnableScripts
+    watchServer = [bool]$watchServerEnabled
     ngrokHost    = if ($existing) { [string]$existing.ngrokHost } else { '' }
     ngrokUrl     = $selectedNgrokUrl
 }
@@ -566,6 +608,7 @@ if ($public) {
 Write-Host ''
 Write-Host 'Next: finish T3 browser pairing, register your own local project, and add the MCP URL in the ChatGPT Business workspace.'
 Write-Host "Permissions in the launched Node server: file writing=$($settings.enableWrite), scripts=$($settings.enableScripts)."
+Write-Host "T3 Node server mode: $(if ($settings.watchServer) { 'watch (may restart)' } else { 'stable (no watch)' })."
 Write-Host "T3 standalone Node launches load the same flags from the T3 .env.local file."
 Write-Host 'ChatGPT still needs Full access OAuth approval for these MCP actions. Script execution should only be used with trusted workspaces.'
 Write-Host 'Subsequent launches reuse this installation. Close the separate service windows to stop it.'
