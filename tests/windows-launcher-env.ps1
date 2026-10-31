@@ -8,13 +8,13 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     $source, [ref]$tokens, [ref]$parseErrors
 )
 if ($parseErrors.Count -gt 0) { throw "start.ps1 contains PowerShell syntax errors." }
-$function = $ast.FindAll({
+$definitions = @($ast.FindAll({
     param($node)
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
         $node.Name -eq 'Sync-McpServerEnvironment'
-}, $true)
-if ($function.Count -ne 1) { throw 'Expected one Sync-McpServerEnvironment function.' }
-. ([ScriptBlock]::Create($function[0].Extent.Text))
+}, $true))
+if ($definitions.Count -ne 1) { throw 'Expected one Sync-McpServerEnvironment function.' }
+. ([ScriptBlock]::Create($definitions[0].Extent.Text))
 function Info([string]$Message) { Write-Host $Message }
 function Fail([string]$Message) { throw $Message }
 function Test-Tcp([int]$Port) { return $false }
@@ -30,9 +30,9 @@ try {
     Write-Utf8 $envFile ("KEEP_ME=some-value`r`nT3_DIRECT_MCP_ENABLE_WRITE=0`r`n")
     Sync-McpServerEnvironment $root $true $true
     $first = [System.IO.File]::ReadAllText($envFile)
-    if ($first -notmatch '(?m)^KEEP_ME=some-value$') { throw 'Unrelated env setting was lost.' }
-    if ($first -notmatch '(?m)^T3_DIRECT_MCP_ENABLE_WRITE=1$' -or
-        $first -notmatch '(?m)^T3_DIRECT_MCP_ENABLE_EXEC=1$') {
+    if ($first -notmatch '(?m)^KEEP_ME=some-value\r?$') { throw 'Unrelated env setting was lost.' }
+    if ($first -notmatch '(?m)^T3_DIRECT_MCP_ENABLE_WRITE=1\r?$' -or
+        $first -notmatch '(?m)^T3_DIRECT_MCP_ENABLE_EXEC=1\r?$') {
         throw 'Enabled MCP flags are missing.'
     }
     if (([regex]::Matches($first, '(?m)^T3_DIRECT_MCP_ENABLE_WRITE=')).Count -ne 1) {
@@ -44,8 +44,8 @@ try {
 
     Sync-McpServerEnvironment $root $false $false
     $third = [System.IO.File]::ReadAllText($envFile)
-    if ($third -notmatch '(?m)^T3_DIRECT_MCP_ENABLE_WRITE=0$' -or
-        $third -notmatch '(?m)^T3_DIRECT_MCP_ENABLE_EXEC=0$') {
+    if ($third -notmatch '(?m)^T3_DIRECT_MCP_ENABLE_WRITE=0\r?$' -or
+        $third -notmatch '(?m)^T3_DIRECT_MCP_ENABLE_EXEC=0\r?$') {
         throw 'Disabled MCP flags are missing.'
     }
     if (-not (Test-Path -LiteralPath "$envFile.before-direct-mcp.bak")) {
