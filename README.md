@@ -22,9 +22,31 @@ git -C "$HOME\Desktop\projects\t3-mcp-overlay" pull; & "$HOME\Desktop\projects\t
 
 The launcher detects the sibling `t3code` checkout when present. It installs missing Git/Vite+/ngrok tools when supported by winget, syncs the developer toolkit, patches T3's MCP registration and IPv4 Vite proxy, installs dependencies, typechecks, and starts the backend/web/ngrok in separate windows. On a new ngrok account it prompts for the ngrok auth token (never paste this token into chat). Then the user must complete T3 pairing, register their local project and approve OAuth in ChatGPT Business. These account authorizations cannot safely be bypassed.
 
-On first run it **asks whether to allow file writes** (default: no). An owner can also explicitly opt in with `start.ps1 -EnableWrite` and must grant the MCP connection Full access; the execution tool remains disabled because npm scripts can run arbitrary code. Files and secrets are restricted by the prototype toolkit, but it is **not production security audited**. Each business installs its own T3 server and connects to its own projects; the installer does not give customers access to each other's files.
+On first run it **asks whether to allow file writes** (default: no) and, if writes are allowed, whether to enable project-script execution (default: no). The installer saves permissions for the next launch. You can explicitly enable both in the launcher:
 
-At present the installer uses **ngrok** as its verified tunnel. OpenAI Secure MCP Tunnel is a better long-term private transport but is not yet integrated with T3's browser-based OAuth approval flow in this repository. This is a development launcher, not a signed desktop app or a completed public-distribution package.
+```powershell
+& .\start.ps1 -EnableWrite -EnableScripts
+```
+
+You must type `ENABLE SCRIPTS` to confirm first-time execution. To turn off the ability to execute project scripts, run `start.ps1 -DisableScripts`; to revoke both write and execution permissions, run `start.ps1 -ReadOnly`. **Stop the running Node backend first whenever permissions change**—environment variables cannot be applied retroactively to a running server. The launcher detects this and refuses an unsafe stale process. ChatGPT must additionally be authorized for **Full access** through T3 OAuth.
+
+These flags are set **inside each launched server process**, immediately before `vp run dev:server`; they are not merely set in the parent installer's PowerShell session. The launcher copies and synchronizes the developer toolkit folder, inserts missing `DeveloperToolkit`/`DeveloperHandlers` imports independently, registers its layer and ensures inclusion in `layerTools`. Repeating this step does not duplicate the imports.
+
+### ngrok: persistent address, no repeated ChatGPT setup
+
+An authenticated **free ngrok account already has a persistent dev domain**. Running `ngrok http 5733` automatically reuses it on subsequent launches (see [ngrok Free plan docs](https://ngrok.com/docs/pricing-limits/free-plan-limits)). The launcher discovers this URL, adds its hostname to Vite's host allowlist, verifies the public OAuth metadata and saves the MCP URL to `%LOCALAPPDATA%\T3DirectMCP\ChatGPT-MCP-URL.txt` while copying it to the clipboard.
+
+For a specific ngrok reserved/custom URL (available on qualifying paid plans), supply an explicit origin once:
+
+```powershell
+& .\start.ps1 -NgrokUrl 'https://your-domain.ngrok.app'
+```
+
+That URL is remembered for later runs. If the hostname unexpectedly changes, the launcher warns that you may need to update ChatGPT and requires the frontend to be restarted before accepting the new host. If you use a different ngrok account, its assigned free dev domain will also be different.
+
+**Security:** npm scripts can execute arbitrary code with the Windows user's privileges, even when ChatGPT invokes them remotely. Do not enable execution for untrusted projects or deploy this as a public production service without sandboxing, project allowlists, security review and audit logging. Each business installs its own T3 server and connects to its own registered local projects.
+
+OpenAI Secure MCP Tunnel is an alternative private transport, but it is not yet integrated and verified with T3's browser-based OAuth approval page in this launcher. This remains a development installer, not a signed distribution-ready desktop app.
 
 ## Goal
 
