@@ -160,7 +160,7 @@ function Ensure-VpLifecycleCommand([string]$ServerRoot) {
     if ($cli -match '[\r\n"]') { Fail "Unsafe Vite+ executable path: $cli" }
 
     $prefix = if ([System.IO.Path]::GetExtension($cli) -ieq '.cmd') { 'call ' } else { '' }
-    $shimText = "@echo off`r`nREM Managed by T3 Direct MCP`r`n" + $prefix + '"' + $cli + '" %*' + "`r`nexit /b %errorlevel%`r__n"
+    $shimText = "@echo off`r`nREM Managed by T3 Direct MCP`r`n" + $prefix + '"' + $cli + '" %*' + "`r`nexit /b %errorlevel%`r`n"
 
     # Create a stable fallback outside node_modules: package managers are
     # allowed to recreate node_modules\.bin while installing dependencies.
