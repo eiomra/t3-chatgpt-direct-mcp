@@ -4,8 +4,11 @@
  * All paths are relative to that root. Symbolic links and common secret/build
  * paths are denied. An OS sandbox is still recommended for untrusted projects.
  */
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- pure Node helper; pending Effect migration.
 import { createHash, randomUUID } from "node:crypto";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- pure Node helper; pending Effect migration.
 import * as fs from "node:fs/promises";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- pure Node helper; pending Effect migration.
 import * as path from "node:path";
 
 export class WorkspaceError extends Error {
