@@ -392,6 +392,65 @@ function Sync-McpServerEnvironment([string]$T3Root, [bool]$WriteEnabled, [bool]$
     Info "Saved Node MCP environment in $envFile (WRITE=$writeValue EXEC=$execValue)."
 }
 
+function Convert-OAuthMetadataResponse([string]$Content, [string]$ContentType, [string]$Url) {
+    # A Vite SPA HTML fallback or an ngrok warning page may return HTTP 200.
+    # Validate JSON before dereferencing OAuth metadata fields in StrictMode.
+    if ($ContentType -notmatch '(?i)(?:^|[,;\s])application/(?:json|[a-z0-9.+-]+\+json)(?:\s|;|$)') {
+        $preview = [regex]::Replace($Content, '\s+', ' ').Trim()
+        if ($preview.Length -gt 160) { $preview = $preview.Substring(0, 160) + '...' }
+        Fail "Expected OAuth JSON at $Url; received Content-Type '$ContentType' (possible ngrok warning or Vite HTML fallback). Response preview: $preview"
+    }
+    try {
+        $metadata = ConvertFrom-Json -InputObject $Content -ErrorAction Stop
+    } catch {
+        Fail "Invalid OAuth JSON from $Url: $($_.Exception.Message)"
+    }
+    if ($null -eq $metadata -or $metadata -isnot [psobject]) {
+        Fail "Expected an OAuth JSON object from $Url, but received a different JSON type."
+    }
+    return $metadata
+}
+function Get-PublicOAuthJson([string]$Url, [bool]$SkipNgrokWarning = $false) {
+    $headers = @{ Accept = 'application/json' }
+    if ($SkipNgrokWarning) {
+        # Diagnostic only: does the public endpoint work without ngrok's
+        # browser-warning interstitial? Do not count this as normal verification.
+        $headers['ngrok-skip-browser-warning'] = 'true'
+    }
+    $result = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 15 -Headers $headers -ErrorAction Stop
+    $contentType = [string]$result.Headers['Content-Type']
+    return (Convert-OAuthMetadataResponse -Content ([string]$result.Content) -ContentType $contentType -Url $Url)
+}
+function Assert-PublicOAuthMetadata([string]$PublicOrigin, [bool]$SkipNgrokWarning = $false) {
+    $expectedMcp = $PublicOrigin.TrimEnd('/') + '/mcp'
+    $resourceUrl = $PublicOrigin.TrimEnd('/') + '/.well-known/oauth-protected-resource/mcp'
+    $authorizationUrl = $PublicOrigin.TrimEnd('/') + '/.well-known/oauth-authorization-server'
+    $resource = Get-PublicOAuthJson -Url $resourceUrl -SkipNgrokWarning $SkipNgrokWarning
+    if (-not $resource.PSObject.Properties['resource']) {
+        $keys = (@($resource.PSObject.Properties.Name) -join ', ')
+        Fail "Protected-resource discovery at $resourceUrl returned JSON without 'resource' (properties: $keys)."
+    }
+    if ([string]$resource.resource -ne $expectedMcp) {
+        Fail "Protected-resource discovery advertises '$($resource.resource)'; expected '$expectedMcp'."
+    }
+    if (-not $resource.PSObject.Properties['authorization_servers'] -or
+        @($resource.authorization_servers) -notcontains $PublicOrigin.TrimEnd('/')) {
+        Fail "Protected-resource discovery does not advertise the public OAuth server '$PublicOrigin'."
+    }
+    $auth = Get-PublicOAuthJson -Url $authorizationUrl -SkipNgrokWarning $SkipNgrokWarning
+    if (-not $auth.PSObject.Properties['issuer']) {
+        Fail "OAuth authorization-server discovery at $authorizationUrl returned JSON without 'issuer'."
+    }
+    if ([string]$auth.issuer -ne $PublicOrigin.TrimEnd('/')) {
+        Fail "OAuth authorization server advertises issuer '$($auth.issuer)'; expected '$PublicOrigin'."
+    }
+    if (-not $auth.PSObject.Properties['authorization_endpoint'] -or
+        -not $auth.PSObject.Properties['token_endpoint']) {
+        Fail "OAuth authorization server at $authorizationUrl did not advertise authorization_endpoint and token_endpoint."
+    }
+    return $true
+}
+
 function Test-Tcp([int]$Port) {
     $client = New-Object System.Net.Sockets.TcpClient
     try {
@@ -717,15 +776,25 @@ if ($public) {
     Write-Utf8 $urlFile ($publicMcp + "`r`n")
     Info "Saved the current ChatGPT connection URL to $urlFile"
     try { Set-Clipboard -Value $publicMcp; Info 'Copied the MCP URL to the clipboard.' } catch { }
-    $metadataUrl = $public.TrimEnd('/') + '/.well-known/oauth-protected-resource/mcp'
+    $oauthVerified = $false
     try {
-        $metadata = Invoke-RestMethod -Uri $metadataUrl -TimeoutSec 12
-        if ($metadata.resource -ne $publicMcp) {
-            Write-Warning "Public OAuth resource URL mismatch. Got: $($metadata.resource). Do not connect ChatGPT until resolved."
-        } else { Info 'Public OAuth resource URL verified.' }
+        [void](Assert-PublicOAuthMetadata -PublicOrigin $public)
+        Info 'Public MCP resource and OAuth authorization-server metadata verified over HTTPS.'
+        $oauthVerified = $true
     } catch {
-        Write-Warning "Public OAuth metadata check failed: $($_.Exception.Message)"
-        Write-Warning 'Use the ngrok window and Vite allowed-host setting to investigate before connecting ChatGPT.'
+        $ordinaryFailure = $_.Exception.Message
+        Write-Warning "Public OAuth verification failed without ngrok-specific headers: $ordinaryFailure"
+        try {
+            [void](Assert-PublicOAuthMetadata -PublicOrigin $public -SkipNgrokWarning $true)
+            Write-Warning 'OAuth metadata succeeds only when bypassing the ngrok browser warning. Normal browser approval may be blocked by the ngrok warning screen; do not assume ChatGPT OAuth works yet.'
+        } catch {
+            Write-Warning "Public OAuth verification also failed with the ngrok warning bypass: $($_.Exception.Message)"
+        }
+    }
+    if (-not $oauthVerified) {
+        Write-Warning 'Public OAuth is not verified. Check the two HTTPS responses before connecting ChatGPT:'
+        Write-Host ("  curl.exe -i " + $public.TrimEnd('/') + '/.well-known/oauth-protected-resource/mcp')
+        Write-Host ("  curl.exe -i " + $public.TrimEnd('/') + '/.well-known/oauth-authorization-server')
     }
 }
 Write-Host ''
