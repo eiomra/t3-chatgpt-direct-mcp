@@ -39,7 +39,27 @@ vp run dev:server
 
 The Node server will inherit `T3_DIRECT_MCP_ENABLE_WRITE=1` and `T3_DIRECT_MCP_ENABLE_EXEC=1` without manually setting `$env:` in that terminal. The installer additionally exports both variables inside the dedicated server launcher process to ensure its own launches use the saved permissions. **Explicit environment variables already defined in a shell override `.env.local`**; clear stale overrides before directly invoking `vp run dev:server`. If the user revokes permissions via `-ReadOnly` or `-DisableScripts`, the installer updates the managed values to `0`, but the running Node server must still be restarted.
 
-The launcher copies and synchronizes the developer toolkit folder, inserts missing `DeveloperToolkit`/`DeveloperHandlers` imports independently, registers its layer and ensures inclusion in `layerTools`. Repeating this step does not duplicate the imports. Existing unrelated `.env.local` entries are preserved; the installer makes a one-time backup before editing an existing env file.
+The launcher copies and synchronizes the developer toolkit folder, inserts missing `DeveloperToolkit`/`DeveloperHandlers` imports independently, registers its layer and ensures inclusion in `layerTools`. **Unchanged toolkit files are no longer rewritten** on repeat runs, avoiding unnecessary restart events. Existing unrelated `.env.local` entries are preserved; the installer makes a one-time backup before editing an existing env file.
+
+### Connection stability: backend runs without Node watch by default
+
+**Important:** Upstream T3's `vp run dev:server` uses `node --watch --watch-path=src --watch-path=../../packages ... src/bin.ts`. Every watch-triggered restart can interrupt active remote MCP requests. The installer therefore changes **only the installed T3 checkout's** `apps/server/package.json` dev script to `node src/bin.ts`. The usual `vp run dev:server` command still works, with all server environment variables inherited as before, but edits to T3 backend code require a **manual server restart**. The launcher backs up the original package file, refuses unfamiliar upstream dev-script changes and won't modify the backend while it is running.
+
+To explicitly re-enable upstream development hot reload:
+
+```powershell
+& .\start.ps1 -WatchServer
+```
+
+To return to a stable backend:
+
+```powershell
+& .\start.ps1 -StableServer
+```
+
+**Stop the existing Node backend before toggling either mode.** Stable mode is the default for new installs, and the selected mode is remembered across launches. This mitigates **watcher-triggered** disconnects; it does not guarantee connectivity through other layers such as ngrok, OAuth sessions, network conditions or ChatGPT's MCP connector. The Windows CI workflow includes a reversible/idempotent script-patch test.
+
+
 
 ### ngrok: persistent address, no repeated ChatGPT setup
 
