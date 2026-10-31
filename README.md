@@ -30,7 +30,16 @@ On first run it **asks whether to allow file writes** (default: no) and, if writ
 
 You must type `ENABLE SCRIPTS` to confirm first-time execution. To turn off the ability to execute project scripts, run `start.ps1 -DisableScripts`; to revoke both write and execution permissions, run `start.ps1 -ReadOnly`. **Stop the running Node backend first whenever permissions change**—environment variables cannot be applied retroactively to a running server. The launcher detects this and refuses an unsafe stale process. ChatGPT must additionally be authorized for **Full access** through T3 OAuth.
 
-These flags are set **inside each launched server process**, immediately before `vp run dev:server`; they are not merely set in the parent installer's PowerShell session. The launcher copies and synchronizes the developer toolkit folder, inserts missing `DeveloperToolkit`/`DeveloperHandlers` imports independently, registers its layer and ensures inclusion in `layerTools`. Repeating this step does not duplicate the imports.
+The installer **also persists both flags into T3 Code's own gitignored `.env.local` file** as a marked, managed block. T3's `scripts/dev-runner.ts` already loads `.env.local` before launching Node, so it doesn't matter whether the server is started from PowerShell, CMD, Windows Terminal or a terminal inside an IDE. For example, after running the installer with both flags enabled:
+
+```powershell
+cd C:\path\to\t3code
+vp run dev:server
+```
+
+The Node server will inherit `T3_DIRECT_MCP_ENABLE_WRITE=1` and `T3_DIRECT_MCP_ENABLE_EXEC=1` without manually setting `$env:` in that terminal. The installer additionally exports both variables inside the dedicated server launcher process to ensure its own launches use the saved permissions. **Explicit environment variables already defined in a shell override `.env.local`**; clear stale overrides before directly invoking `vp run dev:server`. If the user revokes permissions via `-ReadOnly` or `-DisableScripts`, the installer updates the managed values to `0`, but the running Node server must still be restarted.
+
+The launcher copies and synchronizes the developer toolkit folder, inserts missing `DeveloperToolkit`/`DeveloperHandlers` imports independently, registers its layer and ensures inclusion in `layerTools`. Repeating this step does not duplicate the imports. Existing unrelated `.env.local` entries are preserved; the installer makes a one-time backup before editing an existing env file.
 
 ### ngrok: persistent address, no repeated ChatGPT setup
 
