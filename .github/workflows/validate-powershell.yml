@@ -1,0 +1,45 @@
+name: Validate Windows launcher
+on:
+  push:
+    paths:
+      - 'start.ps1'
+      - 'bootstrap.ps1'
+      - '.github/workflows/validate-powershell.yml'
+  pull_request:
+    paths:
+      - 'start.ps1'
+      - 'bootstrap.ps1'
+      - '.github/workflows/validate-powershell.yml'
+jobs:
+  syntax:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $scripts = @('bootstrap.ps1', 'start.ps1')
+          foreach ($file in $scripts) {
+            $tokens = $null
+            $parseErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path, [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors.Count -gt 0) {
+              $parseErrors | ForEach-Object { Write-Host "$file : $_" }
+              throw "Syntax errors in $file"
+            }
+            Write-Host "$file syntax OK"
+          }
+      - name: Parse with PowerShell 7
+        shell: pwsh
+        run: |
+          $scripts = @('bootstrap.ps1', 'start.ps1')
+          foreach ($file in $scripts) {
+            $tokens = $null
+            $parseErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path, [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors.Count -gt 0) {
+              $parseErrors | ForEach-Object { Write-Host "$file : $_" }
+              throw "Syntax errors in $file"
+            }
+            Write-Host "$file syntax OK"
+          }
