@@ -26,7 +26,8 @@ $originalVpBin = $env:VP_BIN_DIR
 $root = Join-Path ([System.IO.Path]::GetTempPath()) ("t3-vp-test-" + [guid]::NewGuid().ToString('N'))
 $mockBin = Join-Path $root 'mock-tools'
 $repoRoot = Join-Path $root 't3'
-New-Item -ItemType Directory -Path $mockBin, $repoRoot -Force | Out-Null
+$InstallRoot = Join-Path $root 'installer-data'
+New-Item -ItemType Directory -Path $mockBin, $repoRoot, $InstallRoot -Force | Out-Null
 try {
     $vpMock = Join-Path $mockBin 'vp.cmd'
     Write-Utf8 $vpMock ("@echo off`r`nif ""%~1""==""--version"" (echo Mock Vite+ & exit /b 0)`r`nexit /b 0`r__n")
@@ -42,13 +43,20 @@ try {
 
     Ensure-VpLifecycleCommand $repoRoot
     $shim = Join-Path $repoRoot 'node_modules\.bin\vp.cmd'
-    if (-not (Test-Path -LiteralPath $shim)) { throw 'Missing package lifecycle vp.cmd shim.' }
+    $persistentShim = Join-Path $InstallRoot 'bin\vp.cmd'
+    if (-not (Test-Path -LiteralPath $shim)) { throw 'Missing project lifecycle vp.cmd shim.' }
+    if (-not (Test-Path -LiteralPath $persistentShim)) { throw 'Missing persistent lifecycle vp.cmd shim.' }
     $shimText = [System.IO.File]::ReadAllText($shim)
-    if ($shimText -notlike '*call *vp.cmd*') { throw 'Shim does not call Windows vp.cmd.' }
+    if ($shimText -notlike '*REM Managed by T3 Direct MCP*' -or
+        $shimText -notmatch 'vp\.(?:exe|cmd)') {
+        throw 'Managed shim does not target a Vite+ executable.'
+    }
     $originalShim = $shimText
+    $persistentText = [System.IO.File]::ReadAllText($persistentShim)
     Ensure-VpLifecycleCommand $repoRoot
-    if ([System.IO.File]::ReadAllText($shim) -cne $originalShim) {
-        throw 'A repeat run unnecessarily rewrote the shim.'
+    if ([System.IO.File]::ReadAllText($shim) -cne $originalShim -or
+        [System.IO.File]::ReadAllText($persistentShim) -cne $persistentText) {
+        throw 'A repeat run unnecessarily rewrote the CMD shims.'
     }
     & cmd.exe /d /c 'vp --version >NUL 2>NUL'
     if ($LASTEXITCODE -ne 0) { throw 'cmd.exe could not invoke vp.' }
