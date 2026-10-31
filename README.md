@@ -28,7 +28,7 @@ The installer handles a Windows PATH mismatch where `vp i` starts correctly from
 
 `'vp' is not recognized as an internal or external command` (during `vp config --no-agent`).
 
-It now refreshes PATH without repeatedly duplicating machine/user directories and creates a local `node_modules\.bin\vp.cmd` launcher plus a persistent ```%LOCALAPPDATA```%\T3DirectMCP\bin\vp.cmd` fallback pointing to the installed Vite+ executable. It checks that `cmd.exe` can run `vp --version` before `vp i`, and leaves dependency-install scripts enabled (no `--ignore-scripts` bypass).
+It now refreshes PATH without repeatedly duplicating machine/user directories and creates a local `node_modules\.bin\vp.cmd` launcher plus a persistent `%LOCALAPPDATA%\T3DirectMCP\bin\vp.cmd` fallback pointing to the installed Vite+ executable. It checks that `cmd.exe` can run `vp --version` before `vp i`, and leaves dependency-install scripts enabled (no `--ignore-scripts` bypass).
 
 A failed install does not create the `dependencies-installed.txt` success marker. Re-run the **same installer command** after pulling the latest overlay to retry. First-run write and script choices may be requested again if the previous run failed before settings were saved. For diagnostics:
 
