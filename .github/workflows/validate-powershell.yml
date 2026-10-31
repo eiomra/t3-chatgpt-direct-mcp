@@ -6,12 +6,14 @@ on:
       - 'bootstrap.ps1'
       - '.github/workflows/validate-powershell.yml'
       - 'tests/windows-launcher-env.ps1'
+      - 'tests/windows-launcher-stability.ps1'
   pull_request:
     paths:
       - 'start.ps1'
       - 'bootstrap.ps1'
       - '.github/workflows/validate-powershell.yml'
       - 'tests/windows-launcher-env.ps1'
+      - 'tests/windows-launcher-stability.ps1'
 jobs:
   syntax:
     runs-on: windows-latest
@@ -20,7 +22,7 @@ jobs:
       - name: Parse with Windows PowerShell 5.1
         shell: powershell
         run: |
-          $scripts = @('bootstrap.ps1', 'start.ps1', 'tests/windows-launcher-env.ps1')
+          $scripts = @('bootstrap.ps1', 'start.ps1', 'tests/windows-launcher-env.ps1', 'tests/windows-launcher-stability.ps1')
           foreach ($file in $scripts) {
             $tokens = $null
             $parseErrors = $null
@@ -34,7 +36,7 @@ jobs:
       - name: Parse with PowerShell 7
         shell: pwsh
         run: |
-          $scripts = @('bootstrap.ps1', 'start.ps1', 'tests/windows-launcher-env.ps1')
+          $scripts = @('bootstrap.ps1', 'start.ps1', 'tests/windows-launcher-env.ps1', 'tests/windows-launcher-stability.ps1')
           foreach ($file in $scripts) {
             $tokens = $null
             $parseErrors = $null
@@ -48,3 +50,6 @@ jobs:
       - name: Verify T3 environment file sync
         shell: powershell
         run: .\tests\windows-launcher-env.ps1
+      - name: Verify no-watch server stability patch
+        shell: powershell
+        run: .\tests\windows-launcher-stability.ps1
