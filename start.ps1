@@ -364,9 +364,11 @@ if ((-not (Test-Path $nodeModules)) -or (-not (Test-Path $dependenciesMarker))) 
 }
 $registrationHash = (Get-FileHash (Join-Path $T3Path 'apps\server\src\mcp\McpHttpServer.ts') -Algorithm SHA256).Hash
 $viteHash = (Get-FileHash (Join-Path $T3Path 'apps\web\vite.config.ts') -Algorithm SHA256).Hash
-$toolkitHash = (Get-FileHash (Join-Path $T3Path 'apps\server\src\mcp\toolkits\developer\tools.ts') -Algorithm SHA256).Hash
-$handlerHash = (Get-FileHash (Join-Path $T3Path 'apps\server\src\mcp\toolkits\developer\handlers.ts') -Algorithm SHA256).Hash
-$typecheckSignature = "$registrationHash $viteHash $toolkitHash $handlerHash"
+$toolkitDirectory = Join-Path $T3Path 'apps\server\src\mcp\toolkits\developer'
+$toolkitHashes = Get-ChildItem -LiteralPath $toolkitDirectory -Filter '*.ts' -File |
+    Sort-Object -Property Name |
+    ForEach-Object { "$($_.Name):$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)" }
+$typecheckSignature = "$registrationHash $viteHash $($toolkitHashes -join '|')"
 $previousSignature = if (Test-Path $typecheckMarker) { (Get-Content $typecheckMarker -Raw).Trim() } else { '' }
 if ($previousSignature -ne $typecheckSignature) {
     Info 'Validating T3 TypeScript compilation (once per source/config change).'
