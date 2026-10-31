@@ -287,6 +287,12 @@ if (-not $T3Path) {
 $T3Path = [System.IO.Path]::GetFullPath($T3Path)
 if ($existing -and $existing.enableWrite -and -not $ReadOnly) { $EnableWrite = $true }
 if ($ReadOnly) { $EnableWrite = $false }
+if (-not $existing -and -not $EnableWrite -and -not $ReadOnly) {
+    Write-Host ''
+    Write-Warning 'This direct-code-editing toolkit is experimental and has not been security audited.'
+    $answer = Read-Host 'Allow authorized ChatGPT clients to edit registered project files? (yes/NO)'
+    if ($answer -match '^(?i:y|yes)$') { $EnableWrite = $true }
+}
 
 Info 'One-time setup checks: Git, Vite+, ngrok (if selected), T3 Code, direct-MCP overlay.'
 Info "Installation: $InstallRoot"
