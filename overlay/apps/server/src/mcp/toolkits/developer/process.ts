@@ -1,6 +1,9 @@
 /** Restricted diagnostics. There is deliberately no arbitrary shell tool. */
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Node process helper; migrate to Effect later.
 import { spawn } from "node:child_process";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Node process helper; migrate to Effect later.
 import * as fs from "node:fs/promises";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Node process helper; migrate to Effect later.
 import * as path from "node:path";
 import { safeWorkspacePath, WorkspaceError } from "./workspace.ts";
 
@@ -41,6 +44,7 @@ function execute(bin: string, args: string[], cwd: string, timeoutMs = 90_000): 
     };
     subprocess.stdout?.on("data", append);
     subprocess.stderr?.on("data", append);
+    // @effect-diagnostics-next-line globalTimers:off -- bounded subprocess helper.
     const timer = setTimeout(() => {
       timedOut = true;
       subprocess.kill("SIGKILL");
