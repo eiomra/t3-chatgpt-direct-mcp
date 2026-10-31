@@ -75,7 +75,11 @@ export async function runProjectScript(root: string, script: ScriptName) {
   else if (await fs.stat(path.join(project, "yarn.lock")).then(() => true, () => false)) manager = "yarn";
   // Commands run as the machine's user; the npm script itself may invoke arbitrary code.
   // Users should explicitly opt in via environment flags and a least-privileged OS account.
-  return execute(process.platform === "win32" ? `${manager}.cmd` : manager, ["run", script], project);
+  // Windows does not reliably spawn .cmd wrappers with shell:false.
+  // Both manager and script come from closed allowlists, not user strings.
+  return process.platform === "win32"
+    ? execute("cmd.exe", ["/d", "/s", "/c", `${manager} run ${script}`], project)
+    : execute(manager, ["run", script], project);
 }
 
 export async function getGitDiff(root: string) {
