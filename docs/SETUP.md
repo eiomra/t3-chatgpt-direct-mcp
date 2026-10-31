@@ -6,6 +6,8 @@
 
 > **ngrok:** Free authenticated ngrok accounts have an automatically assigned persistent dev domain. The launcher uses it and stores the public ChatGPT MCP URL in `%LOCALAPPDATA%\T3DirectMCP\ChatGPT-MCP-URL.txt`. For a chosen ngrok domain, run `start.ps1 -NgrokUrl 'https://your-reserved-domain.ngrok.app'`. OpenAI Secure MCP Tunnel is not yet implemented in the installer.
 
+> **Stability:** Upstream `vp run dev:server` uses Node `--watch` on T3's source and packages. The installer now defaults to **stable no-watch mode** by patching the local checkout's `apps/server/package.json` dev command to `node src/bin.ts`. This preserves the ordinary `vp run dev:server` startup/environment path but avoids file-change process restarts during MCP sessions. Stop T3 before switching modes. Run `start.ps1 -WatchServer` for developer hot reload, or `start.ps1 -StableServer` to restore stability. The installer also checks file hashes and does not rewrite unchanged developer toolkit files.
+
 
 > **Important:** The current repository is an experimental toolkit overlay, not a standalone server or complete T3 fork. These steps are for development/testing. Integration against upstream T3 has **not** been compiled/validated, and risky file/process execution must not be enabled on untrusted workspaces.
 
