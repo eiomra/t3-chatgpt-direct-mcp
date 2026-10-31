@@ -127,8 +127,9 @@ function Apply-Overlay([string]$ServerRoot, [string]$PatchRoot) {
         $target = Join-Path $dest $relative
         $needsCopy = -not (Test-Path -LiteralPath $target)
         if (-not $needsCopy) {
-            $needsCopy = (Get-FileHash -LiteralPath $entry.FullName -Algorithm SHA256).Hash -ne
-                (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
+            $sourceHash = (Get-FileHash -LiteralPath $entry.FullName -Algorithm SHA256).Hash
+            $targetHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
+            $needsCopy = $sourceHash -ne $targetHash
         }
         if ($needsCopy) {
             if (Test-Tcp $BackendPort) {
