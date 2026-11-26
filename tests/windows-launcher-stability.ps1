@@ -39,6 +39,14 @@ try {
     if ([System.IO.File]::ReadAllText($package) -cne $original) { throw 'Restoring watch script did not recover original content.' }
     if (-not (Test-Path -LiteralPath "$package.before-direct-mcp.bak")) { throw 'Missing backup for package.json.' }
 
+    New-Item -ItemType Directory -Path (Join-Path $server 'scripts') -Force | Out-Null
+    Write-Utf8 (Join-Path $server 'scripts/dev.ts') '// Upstream watch entry point'
+    $modern = '{"scripts":{"dev":"node scripts/dev.ts","typecheck":"effect-tsgo tsrs --noEmit"}}'
+    Write-Utf8 $package $modern
+    Configure-StableT3Server $root $false
+    if (([System.IO.File]::ReadAllText($package) | ConvertFrom-Json).scripts.dev -ne 'node src/bin.ts') { throw 'Modern stable mode failed.' }
+    Configure-StableT3Server $root $true
+    if ([System.IO.File]::ReadAllText($package) -cne $modern) { throw 'Modern watch entry point was not restored.' }
     Write-Utf8 $package '{"scripts":{"dev": "node custom.js"}}'
     $rejected = $false
     try { Configure-StableT3Server $root $false } catch { $rejected = $true }

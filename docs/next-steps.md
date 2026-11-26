@@ -9,11 +9,11 @@ This overlay is tracked at the private repository `eiomra/t3-chatgpt-direct-mcp`
 The upstream project is https://github.com/pingdotgg/t3code. The patch targets the server under `apps/server/src/mcp`. It does not bundle third-party upstream source. Retain their MIT LICENSE and copyright if distributing a fork.
 
 1. Clone a pinned T3 Code revision using Git on your machine.
-2. Copy the `overlay/apps/server/src/mcp/toolkits/developer/` folder into upstream at the same path.
-3. Read `registration.txt` and add imports + toolkit layer in `McpHttpServer.ts`.
+2. Use `start.ps1` to synchronize the developer toolkit and native bridge.
+3. Enable direct native tools with `-EnableAgentTools`, and general commands separately with `-EnableShell`; restart the backend when permissions change.
 4. Run upstream type checking, tests and MCP tool-invocation integration tests.
 5. Restrict T3 to selected registered projects. Start with read-only authentication.
-6. Review and enable `T3_DIRECT_MCP_ENABLE_WRITE=1` for approved write access, and `T3_DIRECT_MCP_ENABLE_EXEC=1` separately for running project scripts.
+6. Review and enable `T3_DIRECT_MCP_ENABLE_WRITE=1` for direct file writes and `T3_DIRECT_MCP_ENABLE_EXEC=1` for the four package scripts. Native tools and general commands use the separate `AGENT_TOOLS` and `SHELL` opt-ins.
 7. Test OAuth client access over T3 Connect before trying to use ChatGPT. Custom MCP write support is gated by ChatGPT workspace/product availability.
 
 ## Security work required before real development use

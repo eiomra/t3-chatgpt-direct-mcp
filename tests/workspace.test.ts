@@ -31,7 +31,8 @@ test("blocked paths, symlinks, and traversal", async () => {
   try {
     await fs.mkdir(path.join(root, ".git"));
     await fs.writeFile(path.join(root, ".env"), "SECRET=yes");
-    await fs.symlink(path.join(root, "existing.ts"), path.join(root, "link.ts"));
+    // Windows junctions exercise reparse-point rejection without symlink privileges.
+    await fs.symlink(process.platform === "win32" ? root : path.join(root, "existing.ts"), path.join(root, "link.ts"), process.platform === "win32" ? "junction" : "file");
     for (const p of ["../etc/passwd", "/etc/passwd", ".git/config", ".env", "sub/../existing.ts", "link.ts", "C:\\Windows\\System32\\drivers\\etc\\hosts"]) {
       await assert.rejects(safeWorkspacePath(root, p), undefined, `blocked ${p}`);
     }

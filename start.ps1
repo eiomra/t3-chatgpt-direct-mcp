@@ -21,14 +21,21 @@ param(
     [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'T3DirectMCP'),
     [string]$T3Path = '',
     [string]$OverlayPath = '',
+    [switch]$AgentMode,
     [switch]$EnableWrite,
     [switch]$EnableScripts,
     [switch]$DisableScripts,
+    [switch]$EnableAgentTools,
+    [switch]$DisableAgentTools,
+    [switch]$EnableShell,
+    [switch]$DisableShell,
     [switch]$ReadOnly,
     [switch]$WatchServer,
     [switch]$StableServer,
     [string]$NgrokUrl = '',
     [switch]$SkipDependencyInstall,
+    [switch]$CheckCompatibility,
+    [ValidateRange(10, 1800)][int]$StartupTimeoutSeconds = 300,
     [ValidateSet('main', 'server', 'web', 'ngrok')][string]$Component = 'main'
 )
 
@@ -39,6 +46,16 @@ $OverlayRemote = 'https://github.com/eiomra/t3-chatgpt-direct-mcp.git'
 $BackendPort = 13773
 $WebPort = 5733
 
+function Get-T3DependencySignature([string]$ServerRoot) {
+    $parts = @([System.IO.Path]::GetFullPath($ServerRoot))
+    foreach ($relative in @('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', '.npmrc', 'apps/server/package.json')) {
+        $path = Join-Path $ServerRoot $relative
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $parts += "$relative=$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)"
+        }
+    }
+    return $parts -join '|'
+}
 function Info([string]$Message) { Write-Host "[T3 Direct MCP] $Message" -ForegroundColor Cyan }
 function Fail([string]$Message) { throw "[T3 Direct MCP] $Message" }
 function Refresh-Path {
@@ -233,123 +250,33 @@ function Insert-Once([string]$Content, [string]$Marker, [string]$Anchor, [string
     return $Content.Replace($Anchor, "$Insertion$Anchor")
 }
 function Apply-Overlay([string]$ServerRoot, [string]$PatchRoot) {
-    $source = Join-Path $PatchRoot 'overlay\apps\server\src\mcp\toolkits\developer'
-    $dest = Join-Path $ServerRoot 'apps\server\src\mcp\toolkits\developer'
-    if (-not (Test-Path (Join-Path $source 'tools.ts'))) { Fail "Overlay toolkit not found: $source" }
-    # Only this dedicated toolkit directory is installer-managed.
-    if (-not (Test-Path $dest)) { New-Item -ItemType Directory -Path $dest -Force | Out-Null }
-    $filesUpdated = 0
-    foreach ($entry in (Get-ChildItem -LiteralPath $source -Recurse -File)) {
-        $relative = $entry.FullName.Substring($source.Length).TrimStart([char]'\')
-        $target = Join-Path $dest $relative
-        $needsCopy = -not (Test-Path -LiteralPath $target)
-        if (-not $needsCopy) {
-            $sourceHash = (Get-FileHash -LiteralPath $entry.FullName -Algorithm SHA256).Hash
-            $targetHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
-            $needsCopy = $sourceHash -ne $targetHash
-        }
-        if ($needsCopy) {
-            if (Test-Tcp $BackendPort) {
-                Fail "The MCP toolkit differs from the installed version while T3 is running. Stop the Node backend before applying changes. No source files were overwritten."
-            }
-            $targetDir = Split-Path -Parent $target
-            if (-not (Test-Path -LiteralPath $targetDir)) {
-                New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
-            }
-            Copy-Item -LiteralPath $entry.FullName -Destination $target -Force
-            $filesUpdated++
-        }
-    }
-    if ($filesUpdated -eq 0) {
-        Info 'Developer toolkit is unchanged; no files rewritten, avoiding watch-triggered restarts.'
-    } else {
-        Info "Synchronized $filesUpdated developer toolkit files."
-    }
-
-    $mcpFile = Join-Path $ServerRoot 'apps\server\src\mcp\McpHttpServer.ts'
-    if (-not (Test-Path $mcpFile)) { Fail "Missing T3 MCP registration file: $mcpFile" }
-    $s = [System.IO.File]::ReadAllText($mcpFile)
-    $original = $s
-    # Patch imports independently: old/manual installations may already have just one.
-    $importAnchor = 'import * as McpToolAccess from "./McpToolAccess.ts";'
-    $s = Insert-Once $s 'import { DeveloperToolkit } from "./toolkits/developer/tools.ts";' $importAnchor (
-        'import { DeveloperToolkit } from "./toolkits/developer/tools.ts";' + "`n"
-    )
-    $s = Insert-Once $s 'import * as DeveloperHandlers from "./toolkits/developer/handlers.ts";' $importAnchor (
-        'import * as DeveloperHandlers from "./toolkits/developer/handlers.ts";' + "`n"
-    )
-    $s = Insert-Once $s 'const layerDeveloperToolkit = toolkitRegistration(' 'export const layerProjectRegistration = toolkitRegistration(' (
-        'const layerDeveloperToolkit = toolkitRegistration(DeveloperToolkit, DeveloperHandlers.layer);' + "`n`n"
-    )
-    if ($s -notmatch '(?m)^\s*layerDeveloperToolkit,\s*$') {
-        $anchor = 'export const layerTools = Layer.mergeAll('
-        if (-not $s.Contains($anchor)) { Fail 'T3 layerTools anchor changed; cannot patch safely.' }
-        $s = $s.Replace($anchor, $anchor + "`n  layerDeveloperToolkit,")
-    }
-    if ($s -ne $original) {
-        if (Test-Tcp $BackendPort) {
-            Fail 'MCP registration requires changes while Node is running. Stop the backend first.'
-        }
-        if (-not (Test-Path "$mcpFile.before-direct-mcp.bak")) {
-            Copy-Item $mcpFile "$mcpFile.before-direct-mcp.bak"
-        }
-        Write-Utf8 $mcpFile $s
-        Info 'Patched MCP toolkit registration.'
-    }
-
-    $viteFile = Join-Path $ServerRoot 'apps\web\vite.config.ts'
-    $vite = [System.IO.File]::ReadAllText($viteFile)
-    $old = 'return `http://localhost:${port}/`;'
-    $new = 'return `http://127.0.0.1:${port}/`;'
-    if ($vite.Contains($old)) {
-        if (Test-Tcp $WebPort) {
-            Fail 'Vite proxy configuration needs changing while frontend is running. Stop Vite first.'
-        }
-        if (-not (Test-Path "$viteFile.before-direct-mcp.bak")) {
-            Copy-Item $viteFile "$viteFile.before-direct-mcp.bak"
-        }
-        Write-Utf8 $viteFile ($vite.Replace($old, $new))
-        Info 'Pinned Vite backend proxy to IPv4 (127.0.0.1).'
-    } elseif (-not $vite.Contains($new)) {
-        Fail 'Upstream Vite proxy target changed: inspect apps/web/vite.config.ts before continuing.'
-    }
+    $compatibility = Join-Path $PatchRoot 'compatibility.ps1'
+    if (-not (Test-Path -LiteralPath $compatibility)) { Fail "Missing overlay compatibility adapter: $compatibility" }
+    . $compatibility
+    Install-T3Overlay $ServerRoot $PatchRoot
 }
 function Configure-StableT3Server([string]$T3Root, [bool]$WatchEnabled) {
-    # T3's root 'vp run dev:server' runs package.json's "dev" command.
-    # No-watch mode keeps Node alive for long ChatGPT MCP sessions.
     $pkgFile = Join-Path $T3Root 'apps\server\package.json'
-    if (-not (Test-Path -LiteralPath $pkgFile)) { Fail "Missing T3 server package: $pkgFile" }
     $current = [System.IO.File]::ReadAllText($pkgFile)
-    $watch = '"dev": "node --watch --watch-path=src --watch-path=../../packages --watch-path=package.json src/bin.ts",'
-    $stable = '"dev": "node src/bin.ts",'
-    $want = if ($WatchEnabled) { $watch } else { $stable }
-    $other = if ($WatchEnabled) { $stable } else { $watch }
-    if ($current.Contains($want)) {
-        if ($WatchEnabled) {
-            Info 'Server is in hot-reload mode. File changes may restart Node and interrupt MCP calls.'
-        } else {
-            Info 'Server is in stable mode: no Node file watcher will restart it.'
-        }
-        return
-    }
-    if (-not $current.Contains($other)) {
-        Fail 'T3 server dev script differs from the known upstream format. Refusing to edit package.json. Review apps/server/package.json manually.'
-    }
-    if (Test-Tcp $BackendPort) {
-        Fail "The T3 backend is already running on $BackendPort. Stop it before changing watch mode."
-    }
-    if (-not (Test-Path -LiteralPath "$pkgFile.before-direct-mcp.bak")) {
-        Copy-Item -LiteralPath $pkgFile -Destination "$pkgFile.before-direct-mcp.bak"
-    }
-    Write-Utf8 $pkgFile ($current.Replace($other, $want))
-    if ($WatchEnabled) {
-        Info 'Restored Node hot reload in apps/server/package.json.'
-    } else {
-        Info 'Disabled Node watch mode in apps/server/package.json for stable MCP sessions.'
-    }
+    $package = $current | ConvertFrom-Json
+    $script = [string]$package.scripts.dev
+    $legacy = 'node --watch --watch-path=src --watch-path=../../packages --watch-path=package.json src/bin.ts'
+    $modern = 'node scripts/dev.ts'
+    $stable = 'node src/bin.ts'
+    if ($script -notin @($legacy,$modern,$stable)) { Fail "Unrecognized upstream server dev script '$script'. No package scripts were changed." }
+    $watch = if ($script -eq $modern -or (Test-Path -LiteralPath (Join-Path $T3Root 'apps\server\scripts\dev.ts'))) { $modern } else { $legacy }
+    $wanted = if ($WatchEnabled) { $watch } else { $stable }
+    if ($script -eq $wanted) { Info 'Server watch mode is already configured.'; return }
+    if (Test-Tcp $BackendPort) { Fail "Stop the backend on $BackendPort before changing watch mode." }
+    $pattern = '("dev"\s*:\s*)"(?:\\.|[^"\\])*"'
+    $replacement = [System.Text.RegularExpressions.MatchEvaluator]{ param($match) $match.Groups[1].Value + '"' + $wanted + '"' }
+    $updated = [regex]::Replace($current,$pattern,$replacement)
+    if (-not (Test-Path -LiteralPath "$pkgFile.before-direct-mcp.bak")) { Copy-Item -LiteralPath $pkgFile -Destination "$pkgFile.before-direct-mcp.bak" }
+    Write-Utf8 $pkgFile $updated
+    Info "Configured server dev command: $wanted"
 }
 
-function Sync-McpServerEnvironment([string]$T3Root, [bool]$WriteEnabled, [bool]$ExecEnabled) {
+function Sync-McpServerEnvironment([string]$T3Root, [bool]$WriteEnabled, [bool]$ExecEnabled, [bool]$AgentToolsEnabled = $false, [bool]$ShellEnabled = $false) {
     # T3's scripts/dev-runner.ts reads repo .env.local and passes values to Node.
     # Thus CMD, PowerShell and other terminal launches inherit these flags.
     $envFile = Join-Path $T3Root '.env.local'
@@ -364,16 +291,20 @@ function Sync-McpServerEnvironment([string]$T3Root, [bool]$WriteEnabled, [bool]$
     $pattern = '(?ms)^# >>> T3 Direct MCP managed environment >>>\r?\n.*?^# <<< T3 Direct MCP managed environment <<<[ \t]*(?:\r?\n)?'
     $clean = [regex]::Replace($previous, $pattern, '')
     # Remove only duplicates of our two keys; preserve other .env.local entries.
-    $duplicatePattern = '(?m)^[ \t]*(?:export[ \t]+)?T3_DIRECT_MCP_ENABLE_(?:WRITE|EXEC)[ \t]*=[^\r\n]*(?:\r?\n|$)'
+    $duplicatePattern = '(?m)^[ \t]*(?:export[ \t]+)?T3_DIRECT_MCP_ENABLE_(?:WRITE|EXEC|AGENT_TOOLS|SHELL)[ \t]*=[^\r\n]*(?:\r?\n|$)'
     $clean = [regex]::Replace($clean, $duplicatePattern, '')
     $clean = [regex]::Replace($clean, '[\r\n]+$', '')
     $prefix = if ([string]::IsNullOrWhiteSpace($clean)) { '' } else { $clean + "`r`n`r`n" }
     $writeValue = if ($WriteEnabled) { '1' } else { '0' }
     $execValue = if ($ExecEnabled) { '1' } else { '0' }
+    $agentValue = if ($AgentToolsEnabled) { '1' } else { '0' }
+    $shellValue = if ($ShellEnabled) { '1' } else { '0' }
     $managed = @(
         $begin,
         "T3_DIRECT_MCP_ENABLE_WRITE=$writeValue",
         "T3_DIRECT_MCP_ENABLE_EXEC=$execValue",
+        "T3_DIRECT_MCP_ENABLE_AGENT_TOOLS=$agentValue",
+        "T3_DIRECT_MCP_ENABLE_SHELL=$shellValue",
         $end,
         ''
     ) -join "`r`n"
@@ -467,7 +398,7 @@ function Test-HttpOk([string]$Url) {
         return ($response.StatusCode -eq 200)
     } catch { return $false }
 }
-function Wait-Http([string]$Url, [int]$Seconds = 45) {
+function Wait-Http([string]$Url, [int]$Seconds = 300) {
     $deadline = (Get-Date).AddSeconds($Seconds)
     while ((Get-Date) -lt $deadline) {
         if (Test-HttpOk $Url) { return $true }
@@ -488,6 +419,8 @@ function Run-Component([string]$Name) {
     $env:T3CODE_NO_BROWSER = '1'
     $env:T3_DIRECT_MCP_ENABLE_WRITE = if ($settings.enableWrite) { '1' } else { '0' }
     $env:T3_DIRECT_MCP_ENABLE_EXEC = if ($settings.enableScripts) { '1' } else { '0' }
+    $env:T3_DIRECT_MCP_ENABLE_AGENT_TOOLS = if ($settings.PSObject.Properties['enableAgentTools'] -and $settings.enableAgentTools) { '1' } else { '0' }
+    $env:T3_DIRECT_MCP_ENABLE_SHELL = if ($settings.PSObject.Properties['enableShell'] -and $settings.enableShell) { '1' } else { '0' }
     $env:T3CODE_DEV_ALLOWED_HOSTS = [string]$settings.ngrokHost
     Refresh-Path
     if ($Name -eq 'ngrok') {
@@ -562,12 +495,21 @@ function Configure-NgrokToken {
     }
 }
 
+if ($AgentMode) {
+    if ($ReadOnly -or $DisableScripts -or $DisableShell -or $DisableAgentTools) {
+        Fail '-AgentMode cannot be combined with permission-revoking switches.'
+    }
+    $EnableWrite = $true
+    $EnableScripts = $true
+    $EnableAgentTools = $true
+    $EnableShell = $true
+}
+
 if ($Component -ne 'main') {
     Run-Component $Component
     return
 }
-New-Item -ItemType Directory -Path $InstallRoot -Force | Out-Null
-$InstallRoot = (Resolve-Path $InstallRoot).Path
+$InstallRoot = [System.IO.Path]::GetFullPath($InstallRoot)
 $settingsFile = Join-Path $InstallRoot 'settings.json'
 $existing = if (Test-Path $settingsFile) { Get-Content $settingsFile -Raw | ConvertFrom-Json } else { $null }
 if (-not $OverlayPath) {
@@ -584,6 +526,15 @@ if (-not $T3Path) {
     }
 }
 $T3Path = [System.IO.Path]::GetFullPath($T3Path)
+if ($CheckCompatibility) {
+    . (Join-Path $OverlayPath 'compatibility.ps1')
+    $plannedChanges = @(Get-T3OverlayPlan $T3Path $OverlayPath)
+    $version = (Get-Content -LiteralPath (Join-Path $T3Path 'apps/server/package.json') -Raw | ConvertFrom-Json).version
+    Info "T3 ${version}: source layout recognized; $($plannedChanges.Count) files would change. No files were written."
+    Info 'A successful source preflight must still be followed by the launcher typecheck and focused runtime tests.'
+    return
+}
+New-Item -ItemType Directory -Path $InstallRoot -Force | Out-Null
 if ($WatchServer -and $StableServer) { Fail 'Choose either -WatchServer or -StableServer.' }
 $watchServerEnabled = if ($WatchServer) { $true }
                       elseif ($StableServer) { $false }
@@ -599,6 +550,15 @@ if ($existing -and $existing.PSObject.Properties['enableScripts'] -and $existing
 }
 if ($ReadOnly) { $EnableWrite = $false; $EnableScripts = $false }
 if ($DisableScripts) { $EnableScripts = $false }
+foreach ($feature in @('AgentTools', 'Shell')) {
+    $enable = Get-Variable -Name ('Enable' + $feature) -ValueOnly
+    $disable = Get-Variable -Name ('Disable' + $feature) -ValueOnly
+    if ($enable -and ($disable -or $ReadOnly)) { Fail "Choose either -Enable$feature or -Disable$feature/-ReadOnly." }
+    $key = 'enable' + $feature
+    $prior = $existing -and $existing.PSObject.Properties[$key] -and [bool]$existing.$key
+    if ($prior -and -not ($disable -or $ReadOnly)) { Set-Variable -Name ('Enable' + $feature) -Value $true }
+    if ($disable -or $ReadOnly) { Set-Variable -Name ('Enable' + $feature) -Value $false }
+}
 if (-not $existing -and -not $EnableWrite -and -not $ReadOnly) {
     Write-Host ''
     Write-Warning 'This direct-code-editing toolkit is experimental and has not been security audited.'
@@ -619,6 +579,16 @@ if ($EnableScripts -and -not $priorScripts) {
     Write-Warning 'Use only trusted registered projects, run as a low-privilege user, and isolate this server in a sandbox before enabling for other users.'
     $accept = Read-Host 'To confirm local script execution, type ENABLE SCRIPTS'
     if ($accept -cne 'ENABLE SCRIPTS') { Fail 'Script execution was not enabled.' }
+}
+foreach ($feature in @('AgentTools', 'Shell')) {
+    $enabled = Get-Variable -Name ('Enable' + $feature) -ValueOnly
+    $key = 'enable' + $feature
+    $prior = $existing -and $existing.PSObject.Properties[$key] -and [bool]$existing.$key
+    if ($enabled -and -not $prior) {
+        Write-Warning "Direct $feature grants full-access MCP clients native tool access with this Windows account's privileges."
+        $confirmation = if ($feature -eq 'Shell') { 'ENABLE SHELL' } else { 'ENABLE AGENT TOOLS' }
+        if ((Read-Host "Type $confirmation to enable") -cne $confirmation) { Fail "$feature was not enabled." }
+    }
 }
 $selectedNgrokUrl = if ($NgrokUrl) { $NgrokUrl.Trim().TrimEnd('/') }
                     elseif ($existing -and $existing.PSObject.Properties['ngrokUrl']) { [string]$existing.ngrokUrl }
@@ -646,8 +616,11 @@ Configure-StableT3Server $T3Path ([bool]$watchServerEnabled)
 $nodeModules = Join-Path $T3Path 'node_modules'
 $dependenciesMarker = Join-Path $InstallRoot 'dependencies-installed.txt'
 $typecheckMarker = Join-Path $InstallRoot 'typechecked.txt'
-if ((-not (Test-Path $nodeModules)) -or (-not (Test-Path $dependenciesMarker))) {
-    Info 'Installing T3 dependencies with vp install (first run).'
+$dependencySignature = Get-T3DependencySignature $T3Path
+$installedSignature = if (Test-Path $dependenciesMarker) { (Get-Content $dependenciesMarker -Raw).Trim() } else { '' }
+if ((-not (Test-Path $nodeModules)) -or $installedSignature -ne $dependencySignature) {
+    if (Test-Tcp $BackendPort) { Fail 'Stop the T3 backend before updating its dependencies.' }
+    Info 'Installing T3 dependencies with vp install (new checkout or changed dependency files).'
     Ensure-VpLifecycleCommand $T3Path
     Push-Location $T3Path
     try {
@@ -657,7 +630,7 @@ if ((-not (Test-Path $nodeModules)) -or (-not (Test-Path $dependenciesMarker))) 
             $cmdLookup = (& cmd.exe /d /c 'where vp 2>NUL') -join ', '
             Fail "vp i failed (exit $installExit). cmd.exe resolves vp as: $cmdLookup. Inspect the pnpm prepare output above."
         }
-        Write-Utf8 $dependenciesMarker (Get-Date -Format o)
+        Write-Utf8 $dependenciesMarker $dependencySignature
     } finally { Pop-Location }
 }
 $registrationHash = (Get-FileHash (Join-Path $T3Path 'apps\server\src\mcp\McpHttpServer.ts') -Algorithm SHA256).Hash
@@ -666,7 +639,10 @@ $toolkitDirectory = Join-Path $T3Path 'apps\server\src\mcp\toolkits\developer'
 $toolkitHashes = Get-ChildItem -LiteralPath $toolkitDirectory -Filter '*.ts' -File |
     Sort-Object -Property Name |
     ForEach-Object { "$($_.Name):$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)" }
-$typecheckSignature = "$registrationHash $viteHash $($toolkitHashes -join '|')"
+$accessHash = (Get-FileHash (Join-Path $T3Path 'apps\server\src\mcp\threadAccess.ts') -Algorithm SHA256).Hash
+$sourceRevision = (& git -C $T3Path rev-parse HEAD) -join ''
+if ($LASTEXITCODE -ne 0) { Fail 'Unable to identify the T3 checkout revision.' }
+$typecheckSignature = "$sourceRevision $dependencySignature $registrationHash $viteHash $accessHash $($toolkitHashes -join '|')"
 $previousSignature = if (Test-Path $typecheckMarker) { (Get-Content $typecheckMarker -Raw).Trim() } else { '' }
 if ($previousSignature -ne $typecheckSignature) {
     Info 'Validating T3 TypeScript compilation (once per source/config change).'
@@ -685,11 +661,16 @@ $settings = [ordered]@{
     overlayPath  = $OverlayPath
     enableWrite  = [bool]$EnableWrite
     enableScripts = [bool]$EnableScripts
+    enableAgentTools = [bool]$EnableAgentTools
+    enableShell = [bool]$EnableShell
     watchServer = [bool]$watchServerEnabled
     ngrokHost    = if ($existing) { [string]$existing.ngrokHost } else { '' }
     ngrokUrl     = $selectedNgrokUrl
 }
 $flagsChanged = $existing -and (([bool]$existing.enableWrite -ne [bool]$EnableWrite) -or ([bool]$existing.enableScripts -ne [bool]$EnableScripts))
+$flagsChanged = $flagsChanged -or ($existing -and (
+    (([bool]($existing.PSObject.Properties['enableAgentTools'] -and $existing.enableAgentTools)) -ne [bool]$EnableAgentTools) -or
+    (([bool]($existing.PSObject.Properties['enableShell'] -and $existing.enableShell)) -ne [bool]$EnableShell)))
 if ($flagsChanged -and (Test-Tcp $BackendPort)) {
     Fail "The Node backend is already listening on $BackendPort but its permissions have changed. Stop its terminal (Ctrl+C) and rerun this command so Node starts with the requested WRITE/EXEC flags."
 }
@@ -698,15 +679,15 @@ if (-not $existing -and (Test-Tcp $BackendPort)) {
 }
 # Persist flags in T3's gitignored .env.local. T3's own dev runner loads them
 # regardless of the terminal used for direct 'vp run dev:server' launches.
-Sync-McpServerEnvironment $T3Path ([bool]$EnableWrite) ([bool]$EnableScripts)
+Sync-McpServerEnvironment $T3Path ([bool]$EnableWrite) ([bool]$EnableScripts) ([bool]$EnableAgentTools) ([bool]$EnableShell)
 Write-Utf8 $settingsFile ($settings | ConvertTo-Json -Depth 3)
 
 $backendUrl = "http://127.0.0.1:$BackendPort/.well-known/oauth-authorization-server"
 if (-not (Test-HttpOk $backendUrl)) {
     if (Test-Tcp $BackendPort) { Fail "Port $BackendPort is occupied by an unexpected service. Stop it before restarting." }
     Start-Window 'server'
-    Info 'Checking backend readiness...'
-    if (-not (Wait-Http $backendUrl)) { Fail 'Backend did not become healthy. Inspect the server window for the first error.' }
+    Info "Checking backend readiness (up to $StartupTimeoutSeconds seconds; a fresh install can take several minutes)..."
+    if (-not (Wait-Http $backendUrl $StartupTimeoutSeconds)) { Fail "Backend was not ready within $StartupTimeoutSeconds seconds. Inspect the server window. If it starts later, rerun start.ps1 to continue setup." }
 } else { Info 'Backend already running and responding.' }
 
 $public = $null
@@ -756,8 +737,8 @@ $webUrl = "http://127.0.0.1:$WebPort/connect-agent"
 if (-not (Test-HttpOk $webUrl)) {
     if (Test-Tcp $WebPort) { Fail "Port $WebPort is occupied by a service that is not serving T3's approval page." }
     Start-Window 'web'
-    Info 'Checking frontend readiness...'
-    if (-not (Wait-Http $webUrl 65)) { Fail 'Frontend did not become healthy. Inspect the web window.' }
+    Info "Checking frontend readiness (up to $StartupTimeoutSeconds seconds)..."
+    if (-not (Wait-Http $webUrl $StartupTimeoutSeconds)) { Fail "Frontend was not ready within $StartupTimeoutSeconds seconds. Inspect the web window. If it starts later, rerun start.ps1 to continue setup." }
 } else {
     Info 'Frontend already running; changes to allowed hosts or write access require a restart of existing processes.'
 }

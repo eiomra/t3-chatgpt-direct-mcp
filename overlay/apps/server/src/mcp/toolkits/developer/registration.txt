@@ -11,4 +11,7 @@ export const layerDeveloperToolkit = toolkitRegistration(DeveloperToolkit, Devel
 # Add layerDeveloperToolkit to the Layer.mergeAll(...) arguments of `export const layerTools`.
 
 # IMPORTANT: Verify types, tests and auth behavior against the upstream T3 commit used.
-# This overlay intentionally does not patch upstream files automatically.
+# start.ps1 installs these registrations and the direct bridge automatically.
+# The bridge additionally needs the imports/layer in direct-registration.txt
+# and DirectCaller.allowsIdleCaller in threadAccess.assertLiveCaller. Use the
+# installer rather than manually weakening the provider liveness check.

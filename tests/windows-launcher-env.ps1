@@ -28,7 +28,7 @@ try {
     $envFile = Join-Path $root '.env.local'
     # The updater preserves unrelated settings and adopts old MCP lines.
     Write-Utf8 $envFile ("KEEP_ME=some-value`r`nT3_DIRECT_MCP_ENABLE_WRITE=0`r`n")
-    Sync-McpServerEnvironment $root $true $true
+    Sync-McpServerEnvironment $root $true $true $true $true
     $first = [System.IO.File]::ReadAllText($envFile)
     if ($first -notmatch '(?m)^KEEP_ME=some-value\r?$') { throw 'Unrelated env setting was lost.' }
     if ($first -notmatch '(?m)^T3_DIRECT_MCP_ENABLE_WRITE=1\r?$' -or
@@ -38,7 +38,9 @@ try {
     if (([regex]::Matches($first, '(?m)^T3_DIRECT_MCP_ENABLE_WRITE=')).Count -ne 1) {
         throw 'Duplicate write setting found.'
     }
-    Sync-McpServerEnvironment $root $true $true
+    if ($first -notmatch '(?m)^T3_DIRECT_MCP_ENABLE_AGENT_TOOLS=1\r?$' -or
+        $first -notmatch '(?m)^T3_DIRECT_MCP_ENABLE_SHELL=1\r?$') { throw 'Direct tool flags were not persisted.' }
+    Sync-McpServerEnvironment $root $true $true $true $true
     $second = [System.IO.File]::ReadAllText($envFile)
     if ($first -cne $second) { throw 'Repeated run must not modify .env.local.' }
 
@@ -51,6 +53,8 @@ try {
     if (-not (Test-Path -LiteralPath "$envFile.before-direct-mcp.bak")) {
         throw 'Existing environment file was not backed up.'
     }
+    if ($third -notmatch '(?m)^T3_DIRECT_MCP_ENABLE_AGENT_TOOLS=0\r?$' -or
+        $third -notmatch '(?m)^T3_DIRECT_MCP_ENABLE_SHELL=0\r?$') { throw 'Direct tools must default off when omitted.' }
     Write-Host 'PASS: environment sync preserves unrelated values, persists flags, and is idempotent.' -ForegroundColor Green
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue

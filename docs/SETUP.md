@@ -9,7 +9,9 @@
 > **Stability:** Upstream `vp run dev:server` uses Node `--watch` on T3's source and packages. The installer now defaults to **stable no-watch mode** by patching the local checkout's `apps/server/package.json` dev command to `node src/bin.ts`. This preserves the ordinary `vp run dev:server` startup/environment path but avoids file-change process restarts during MCP sessions. Stop T3 before switching modes. Run `start.ps1 -WatchServer` for developer hot reload, or `start.ps1 -StableServer` to restore stability. The installer also checks file hashes and does not rewrite unchanged developer toolkit files.
 
 
-> **Important:** The current repository is an experimental toolkit overlay, not a standalone server or complete T3 fork. These steps are for development/testing. Integration against upstream T3 has **not** been compiled/validated, and risky file/process execution must not be enabled on untrusted workspaces.
+> **Direct native tools:** See [Full native T3 tool access](../README.md#full-native-t3-tool-access-from-mcp). Stop the backend and run `start.ps1 -EnableAgentTools -EnableShell` to install the native tool bridge and command lifecycle. The installer also persists `T3_DIRECT_MCP_ENABLE_AGENT_TOOLS` and `T3_DIRECT_MCP_ENABLE_SHELL`. Both default off and require full-access OAuth. The native bridge needs an additional caller-context integration; copying the developer folder and the original six-tool registration alone is no longer a complete install. Use the launcher to apply it safely.
+
+> **Important:** This remains a development overlay rather than a standalone T3 distribution. Integration tests use simulated hosts; verify actual browser/device availability and the remote OAuth connection separately.
 
 ## Product access prerequisite
 

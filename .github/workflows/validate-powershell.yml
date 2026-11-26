@@ -3,21 +3,34 @@ on:
   push:
     paths:
       - 'start.ps1'
+      - 'compatibility.ps1'
       - 'bootstrap.ps1'
       - '.github/workflows/validate-powershell.yml'
       - 'tests/windows-launcher-env.ps1'
       - 'tests/windows-launcher-stability.ps1'
       - 'tests/windows-launcher-vp-path.ps1'
       - 'tests/windows-launcher-oauth.ps1'
+      - 'tests/windows-launcher-overlay.ps1'
+      - 'tests/windows-launcher-dependencies.ps1'
+      - 'tests/windows-launcher-readiness.ps1'
+      - 'tests/*.test.ts'
+      - 'overlay/**'
   pull_request:
     paths:
       - 'start.ps1'
+      - 'compatibility.ps1'
       - 'bootstrap.ps1'
       - '.github/workflows/validate-powershell.yml'
       - 'tests/windows-launcher-env.ps1'
       - 'tests/windows-launcher-stability.ps1'
       - 'tests/windows-launcher-vp-path.ps1'
       - 'tests/windows-launcher-oauth.ps1'
+      - 'tests/windows-launcher-overlay.ps1'
+      - 'tests/windows-launcher-dependencies.ps1'
+      - 'tests/windows-launcher-readiness.ps1'
+      - 'tests/*.test.ts'
+      - 'overlay/**'
+  workflow_dispatch:
 jobs:
   syntax:
     runs-on: windows-latest
@@ -26,7 +39,7 @@ jobs:
       - name: Parse with Windows PowerShell 5.1
         shell: powershell
         run: |
-          $scripts = @('bootstrap.ps1', 'start.ps1', 'tests/windows-launcher-env.ps1', 'tests/windows-launcher-stability.ps1', 'tests/windows-launcher-vp-path.ps1', 'tests/windows-launcher-oauth.ps1')
+          $scripts = @('bootstrap.ps1', 'start.ps1', 'compatibility.ps1', 'tests/windows-launcher-dependencies.ps1', 'tests/windows-launcher-readiness.ps1', 'tests/windows-launcher-env.ps1', 'tests/windows-launcher-stability.ps1', 'tests/windows-launcher-vp-path.ps1', 'tests/windows-launcher-oauth.ps1', 'tests/windows-launcher-overlay.ps1')
           foreach ($file in $scripts) {
             $tokens = $null
             $parseErrors = $null
@@ -40,7 +53,7 @@ jobs:
       - name: Parse with PowerShell 7
         shell: pwsh
         run: |
-          $scripts = @('bootstrap.ps1', 'start.ps1', 'tests/windows-launcher-env.ps1', 'tests/windows-launcher-stability.ps1', 'tests/windows-launcher-vp-path.ps1', 'tests/windows-launcher-oauth.ps1')
+          $scripts = @('bootstrap.ps1', 'start.ps1', 'compatibility.ps1', 'tests/windows-launcher-dependencies.ps1', 'tests/windows-launcher-readiness.ps1', 'tests/windows-launcher-env.ps1', 'tests/windows-launcher-stability.ps1', 'tests/windows-launcher-vp-path.ps1', 'tests/windows-launcher-oauth.ps1', 'tests/windows-launcher-overlay.ps1')
           foreach ($file in $scripts) {
             $tokens = $null
             $parseErrors = $null
@@ -51,6 +64,9 @@ jobs:
             }
             Write-Host "$file syntax OK"
           }
+      - name: Verify fresh-install readiness waits
+        shell: powershell
+        run: .\tests\windows-launcher-readiness.ps1
       - name: Verify T3 environment file sync
         shell: powershell
         run: .\tests\windows-launcher-env.ps1
@@ -63,3 +79,56 @@ jobs:
       - name: Verify public OAuth discovery response validation
         shell: powershell
         run: .\tests\windows-launcher-oauth.ps1
+      - name: Verify native bridge installation
+        shell: powershell
+        run: .\tests\windows-launcher-overlay.ps1
+      - name: Verify dependency cache invalidation
+        shell: powershell
+        run: .\tests\windows-launcher-dependencies.ps1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - name: Verify direct tools and command lifecycle
+        run: npm test
+
+  t3-compatibility:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        t3_ref: ['80a2351fcb909034e65a512dfabeb3cdfd367762', 'main']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: overlay
+      - uses: actions/checkout@v4
+        with:
+          repository: pingdotgg/t3code
+          ref: ${{ matrix.t3_ref }}
+          path: t3code
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb
+        with:
+          node-version-file: t3code/package.json
+          run-install: false
+          cache: false
+      - name: Apply overlay to isolated checkout
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $BackendPort = 13773; $WebPort = 5733
+          function Info($Message) { Write-Host $Message }
+          function Fail($Message) { throw $Message }
+          function Test-Tcp($Port) { return $false }
+          function Write-Utf8($Path, $Content) { [System.IO.File]::WriteAllText($Path, $Content, (New-Object System.Text.UTF8Encoding($false))) }
+          . ./overlay/compatibility.ps1
+          Install-T3Overlay (Resolve-Path ./t3code).Path (Resolve-Path ./overlay).Path
+          Install-T3Overlay (Resolve-Path ./t3code).Path (Resolve-Path ./overlay).Path
+      - name: Install T3 dependencies
+        working-directory: t3code
+        run: vp i --frozen-lockfile
+      - name: Typecheck MCP integration
+        working-directory: t3code
+        run: vp run --filter t3 typecheck
+      - name: Verify native tool behavior and authorization
+        working-directory: t3code/apps/server
+        run: vp test run src/mcp/toolkits/developer/DirectBridge.test.ts src/mcp/threadAccess.test.ts src/provider/AgentContextBudget.test.ts

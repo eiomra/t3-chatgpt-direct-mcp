@@ -1,6 +1,127 @@
 # ChatGPT Direct Developer MCP — T3 Code Overlay
 
-> **Status: pre-integration prototype.** This is an overlay intended for a private T3 Code checkout, **not** a complete T3 Code distribution and **not** a verified working ChatGPT app. Workspace unit tests pass locally; the overlay has NOT been compiled against the full upstream T3 Code repository or security audited.
+> **Status: development overlay.** This extends a local T3 Code checkout with direct MCP execution and a bridge to its native tools. It is not a complete T3 distribution or a security-audited release. Local tests do not establish a working remote ChatGPT OAuth connection.
+
+## macOS startup
+
+Keep the whole overlay repository together, including `scripts/` and `overlay/`. From its folder in Terminal, run:
+
+```bash
+bash start-macos.sh --agent-mode
+```
+
+For an existing T3 checkout, add `--t3-path "$HOME/path/to/t3code"`. Otherwise the launcher reuses a sibling `t3code` folder or clones T3 from GitHub. It installs missing Vite+ using the official installer, installs missing Git/ngrok through Homebrew when available, applies the same legacy/current source adapters as Windows, installs dependencies, and typechecks before starting services. If Homebrew is absent and Git or ngrok is missing, it prints the installation step to complete first. Apple Command Line Tools must be installed for Git/native dependencies; run `xcode-select --install` if prompted. New ngrok accounts need their own authtoken, which the launcher asks for without echoing it.
+
+The Mac launcher uses Node.js through Vite+; PowerShell and Python are not required. It runs the backend, web frontend and optional ngrok tunnel under one Terminal. Keep it open. Ctrl+C stops only process groups created by that launch; healthy existing services are reused.
+
+After the first setup, run `bash start-macos.sh` to reuse saved permissions, or make the Finder entry executable and double-click it:
+
+```bash
+chmod +x start.command start-macos.sh
+./start.command
+```
+
+`--agent-mode` enables writes, scripts, direct native tools and shell execution; `--read-only` revokes all four. Individual enable/disable switches, `--watch-server`, `--stable-server`, `--startup-timeout 600`, `--ngrok-url https://your-domain.ngrok.app`, and `--tunnel none` are available. The default service ports are backend 13773 and frontend 5733. Startup waits up to five minutes per service, including cold starts. Source/dependency changes require stopping the affected running services first. Neither repository is automatically pulled or merged on later starts.
+
+Mac preferences live in `~/Library/Application Support/T3DirectMCP/macos-settings.json`. The launcher uses its own `t3-data/userdata` directory under that installation root, separate from an existing T3 desktop installation. Register your local projects in that server after browser pairing. `--install-root '/another/path'` relocates the preferences and data together; use the same option on subsequent commands.
+
+To get a fresh ChatGPT sign-in code, open another Terminal in the overlay folder while it is running:
+
+```bash
+bash start-macos.sh --pair
+```
+
+This targets the Mac launcher's exact data directory. Paste the printed `Token:` into the ChatGPT OAuth approval page and choose Full access. Use the complete printed HTTPS Server URL ending in **`/mcp`**, not the bare ngrok domain. The ngrok MCP URL is also saved in `ChatGPT-MCP-URL.txt` under the installation root. Public OAuth discovery is checked without ngrok bypass headers; a warning means remote OAuth still needs attention.
+
+Read-only source check, without installing packages or starting services (an existing Node.js/Vite+ runtime is required):
+
+```bash
+bash start-macos.sh --check-compatibility --t3-path '/path/to/t3code'
+```
+
+The portable installer has regression tests for both supported T3 layouts, source rollback, permissions, dependency caches and cold starts. `validate-macos.yml` also defines a native macOS startup/proxy/shutdown smoke using disposable state. Native Mac startup has not been executed on the Windows development machine; the workflow must run on macOS before treating it as a verified Mac release. Browser/device availability still depends on T3's host and project settings.
+
+## T3 version compatibility
+
+The installer detects T3's MCP layout instead of requiring one exact source string or version number. It supports the legacy transport used by T3 0.1.5 (`80a2351fcb`) and the registration-scoped transport in T3 0.1.11 (`ca81b7b97a`). Native tool visibility, SDK errors, strict arguments, Effect configuration and session IDs are adapted at the bridge boundary. Upstream permissions and feature settings still apply.
+
+Check an existing checkout without installing software, changing source, or starting services:
+
+```powershell
+.\start.ps1 -CheckCompatibility
+```
+
+Supply `-T3Path 'C:\path\to\t3code'` to check another checkout. This is a source preflight; it does not replace compilation or runtime tests. The normal launcher prepares the whole patch before writing, rejects unknown layouts without partially patching T3, and avoids rewriting unchanged files. Dependency and typecheck caches are invalidated when the checkout, upstream revision or dependency inputs change. The stable server toggle supports both the old watch command and the newer `scripts/dev.ts` launcher.
+
+After updating T3 from GitHub, stop its services and run this overlay's `start.ps1` again. Keep local overlay modifications backed up before a Git update; the launcher does not merge Git branches or silently update either repository. The compatibility workflow checks the legacy revision and upstream `main` when overlay code changes, and can be run manually after T3 changes. Future internal API changes may need another adapter update; compatibility with every past or future version cannot be guaranteed. New tools remain discoverable but require direct-execution policy review.
+
+## First startup on a fresh computer
+
+The first backend start can take several minutes. The launcher waits up to five minutes for both the backend and frontend, and continues as soon as each responds. Increase this with `./start.ps1 -StartupTimeoutSeconds 600` if needed. If a previous launcher stopped waiting while its server later reached `Listening`, rerun `start.ps1`; it reuses the healthy server and continues starting the remaining services.
+
+TypeScript lines marked `suggestion` are informational; compilation errors still stop setup. A missing Rust resource monitor disables process telemetry, and a failed Claude CLI probe concerns that provider. Neither is required for direct MCP file, terminal or browser tools. Complete the browser pairing URL from the server window once the frontend on port 5733 is ready, then complete the MCP OAuth approval.
+
+## Use T3 as ChatGPT's coding-agent workspace
+
+### Model transport is separate from tool transport
+
+`dev_capabilities` reports `modelTransport` from the connected client's negotiated MCP capabilities. An HTTP/SSE connection and a working terminal/browser do not establish that T3 can request model generations. If `sampling` is false, the connection has not advertised `sampling/createMessage`, and the server must not attempt reverse model requests. If it is true, an actual round-trip and a native T3 provider adapter are still needed. The existing direct workspace is not such a provider adapter; its progress checkpoints do not create native T3 runs.
+
+
+Start with `./start.ps1 -AgentMode` (stop the backend before updating). This selects the existing write, script, native-tool and shell opt-ins; first-time execution confirmations still apply. Browser and device access retain T3's project settings. The server sends default agent guidance in the MCP initialize response, offers the `t3-coding-agent` MCP prompt, and returns the full operating prompt from `dev_agent_start`. Clients choose whether to display or use MCP prompts; the tool result also carries the instructions.
+
+Ask ChatGPT: **Use T3 as my coding agent. Start an agent workspace for this project, inspect the repository, implement the change, run checks, review the diff and verify the page in the browser when relevant.**
+
+Call `dev_agent_start({projectId,goal})`. Keep its `sessionId` and checkpoint revision. Resume with `dev_agent_start({projectId,sessionId})`; inspect progress with `dev_agent_status`, then save `status`, `summary` and `plan` through `dev_agent_update` with `expectedRevision`. Checkpoints survive server restarts and concurrent updates reject stale revisions. They record the external model's progress; they do not create native provider turns or keep a model running after ChatGPT stops.
+
+- Source: `dev_search`, `dev_read_file`, `dev_patch_file` (unique match plus SHA-256), `dev_write_file`, `dev_git_status`, `dev_git_diff`. Pass `sessionId` to operate in a direct session's current worktree.
+- Commands: `dev_command` and `dev_command_control` for asynchronous commands with explicit exit codes, incremental output, stdin and cancellation.
+- Interactive terminal: `dev_terminal({sessionId,terminalId:"shell",action:"open"})` uses T3's existing persistent PTY. `input` sends literal `text` (include `\r` to submit), `read` returns a bounded history snapshot, `resize` sets `cols`/`rows`, and `close` shuts it down. Shell state persists until close/server shutdown; terminal history is managed by T3. Read and close remain available after shell execution is revoked, while OAuth ownership still applies. A PTY's exit code is the shell's exit code; use the command tools to establish individual command success.
+- Browser: native `preview_*` tools work after workspace selection, including server-side tabs. Keep the returned tab ID and respect control ownership. Devices use their host requirements and the bound CLI returned by `device_open`.
+- Other features: discover installed tools with `dev_tool_list(name)` and invoke native tools or `dev_tool_call`. Provider-required operations retain their native provider requirements. OS desktop control is not supplied by a browser session.
+
+### Older cached connector catalogs
+
+Refresh/reconnect the connector to obtain the new tools. While its old catalog is cached, `t3_thread_launch` supports a compatible entry point without another model:
+
+```json
+{"projectId":"PROJECT_ID","title":"Coding agent","message":"Implement the requested change and verify it","modelSelection":{"instanceId":"mcp-direct","model":"external-mcp"}}
+```
+
+The response returns the same agent instructions, effective permissions, session ID and checkpoint. Missing direct tools can be called through the existing `modelSelection.options` field:
+
+```json
+{"projectId":"PROJECT_ID","title":"Agent command","modelSelection":{"instanceId":"mcp-direct","model":"external-mcp","options":{"sessionId":"SESSION_ID","direct":{"tool":"dev_command","arguments":{"command":"git status --short"}}}}}
+```
+
+Use this route for `dev_command_control`, `dev_terminal`, checkpoint and source tools as well. Supply their normal arguments; project/session IDs are pinned to the selected workspace. Native browser tools remain callable by their own names. The compatibility entry point does not bypass OAuth, execution opt-ins, ownership or provider guards. Command launches are not idempotent: after a lost response, inspect state before rerunning work.
+
+## Full native T3 tool access from MCP
+
+The controlling MCP client can discover the entire installed T3 tool catalog and execute native operations without starting a Codex, Claude or other provider turn. This includes browser automation and screenshots, recordings, preview tabs, HTML previews, device discovery/control, attachments, project management, thread management, worktrees and pull-request operations. Existing T3 services enforce their own feature settings, host availability, ownership and credentials. New upstream tools appear in discovery but require policy review before direct execution.
+
+Enable the native bridge and general commands after stopping the backend:
+
+```powershell
+.\start.ps1 -EnableAgentTools -EnableShell
+```
+
+The launcher confirms and saves these separate opt-ins. `-DisableAgentTools` and `-DisableShell` revoke them; `-ReadOnly` revokes every opt-in. Existing write/script settings do not automatically enable either new permission. Restart the backend after changing permissions, then refresh the MCP client's tool list. For manual starts, set `T3_DIRECT_MCP_ENABLE_AGENT_TOOLS=1` and/or `T3_DIRECT_MCP_ENABLE_SHELL=1`. Both require full-access OAuth; native direct sessions also reject plan mode, narrowed modes and peer-link credentials.
+
+1. Call `dev_capabilities` and select a registered project.
+2. Call `dev_tool_list` to discover tools. `dev_tool_list({name:"preview_open"})` returns its exact input schema.
+3. Call `dev_session({projectId:"..."})`. This creates and selects a provider-free workspace for your OAuth authorization. Keep the returned `sessionId`.
+4. Call `preview_open({url:"https://example.com"})` directly. Browser, preview, HTML, device, and worktree tools use the selected workspace. Pass `directSessionId` to target a specific workspace across concurrent chats or after a backend restart. `dev_tool_call` remains available with its explicit `sessionId` and preserves native MCP images and errors.
+
+If the connector still lists 72 tools, select the workspace through its existing `t3_thread_launch` tool. Supply `projectId`, `title`, and `modelSelection: {instanceId:"mcp-direct",model:"external-mcp"}`. Omit `message` and other launch options. The returned `threadId` is a direct session, and subsequent native calls use it. Supply the same `clientRequestId` when retrying a launch to reuse that workspace.
+
+Sessions belong to the OAuth authorization that created them. Reauthorizing the connector needs a new session. T3 browser profiles retain their normal login behavior and native tab ownership. Browser access and device access must also be enabled in T3's effective project settings. Devices still require a supported host; this does not add iOS simulators to Windows. Native `html_render` returns a T3 attachment reference; outside clients do not inherit T3's inline viewer.
+
+`dev_command` starts an asynchronous PowerShell command on Windows or `sh` command elsewhere, rooted in the registered project. `dev_command_control` supports `read`, `wait`, `input` and `stop`; `wait` waits up to 30 seconds. Output is a bounded 24 Ki-character tail with incremental offsets, and commands expire after a configurable timeout (2 minutes by default, at most 1 hour). Input uses pipes, not a PTY. Shell access has the OS user's privileges and can access paths outside the project; the starting-directory check is not a sandbox.
+
+Every native tool is discoverable. To use `delegate_task`, `task_status`, `task_cancel`, `create_threads`, `t3_background_wait`, or `request_secret` from an external client, call it by name with `providerThreadId` for an active top-level T3 thread. These calls retain the selected thread's runtime mode, provider requirements, and approvals. Use `t3_thread_launch` or `t3_thread_send` when you intend to start a provider turn. A provider-free workspace supports worktree handoff without a continuation prompt, disabled schedules, thread forks and transfer status, and inspection of pending requests and queues. Provider work and future provider wakeups use the native tool names.
+
+For a connector whose cached schema omits `providerThreadId`, start a provider turn with `t3_thread_launch` from that connector. Native provider tools can use the most recent local provider run launched by that OAuth authorization while the same run remains active. Explicit IDs take precedence when available.
 
 ## One-command Windows installation
 
@@ -123,7 +244,7 @@ OpenAI Secure MCP Tunnel is an alternative private transport, but it is not yet 
 Use normal ChatGPT as the only model. The T3 Code MCP endpoint is an authenticated tool server on the laptop. It does not launch Codex/Claude/OpenCode for development tasks.
 
 ```
-ChatGPT model → OAuth/HTTPS MCP → T3 Code MCP server → restricted project files / Git / package scripts
+MCP client model → OAuth/HTTPS MCP → T3 services / browser / devices / workspaces / files / commands
 ```
 
 ## Included tools
@@ -134,24 +255,29 @@ ChatGPT model → OAuth/HTTPS MCP → T3 Code MCP server → restricted project 
 - `dev_run_script` — run only `test`, `build`, `lint`, `typecheck` from package.json (must opt in).
 - `dev_git_diff` — read a capped local Git diff.
 - `dev_git_status` — inspect Git changes.
+- `dev_capabilities` — report direct execution permissions.
+- `dev_tool_list` — discover all installed native tool schemas and direct-mode support.
+- `dev_session` — create a provider-free workspace context.
+- `dev_tool_call` — execute a native T3 tool and preserve its MCP response.
+- `dev_command` / `dev_command_control` — start, inspect, wait, feed and cancel shell commands.
 
 The existing T3 `t3_project_list` / `t3_project_read` tools can discover projects. These tools do not launch agent threads.
 
 ## Architecture and integration
 
 1. Clone upstream [T3 Code](https://github.com/pingdotgg/t3code) to a private local checkout; preserve the upstream MIT license and copyright notice.
-2. Copy `overlay/apps/server/src/mcp/toolkits/developer/` into `apps/server/src/mcp/toolkits/developer/` in that checkout.
-3. Follow `registration.txt` in that folder to register the toolkit in `McpHttpServer.ts`.
+2. Run `start.ps1 -T3Path 'C:\path\to\t3code'` to synchronize the toolkit and install the native bridge.
+3. The installer registers both toolkits and adds a narrowly scoped direct-caller exception; provider credentials retain their original liveness checks. The registration fragment is maintained in `direct-registration.txt`.
 4. Build and test **against that exact upstream revision**. Resolve any API/type changes before enabling the tools.
 5. Start with read-only OAuth access. To enable writes, explicitly set `T3_DIRECT_MCP_ENABLE_WRITE=1` on the server and approve full-access MCP client access. To enable project scripts, separately set `T3_DIRECT_MCP_ENABLE_EXEC=1`.
 6. Configure T3 Connect and your ChatGPT custom MCP app if your ChatGPT workspace supports custom write-capable MCP apps. The MCP endpoint is `/mcp` and uses OAuth.
 
 ## Security boundaries
 
-- All filesystem paths must be relative to a T3-registered project's workspace root.
-- `..`, absolute paths, symlinks, secret file patterns, `.git`, `.ssh`, `node_modules`, generated output folders are denied by direct file tools.
+- Direct file-tool paths must be relative to a T3-registered project's workspace root.
+- `..`, absolute paths, symlinks, secret file patterns, `.git`, `.ssh`, `node_modules`, generated output folders are denied by direct file tools. Native T3 tools retain their own path policies; general shell execution has the OS user's access.
 - Writes require an explicit server opt-in and T3 MCP full-access authorization, plus a file hash precondition.
-- No arbitrary `cmd` or `sh` execution is provided. Running package.json scripts can still execute arbitrary code **with the server account's privileges**; restrict to trusted repos and isolate the process using a low-privilege OS user/container.
+- Arbitrary shell execution is available only through the separate shell opt-in and full-access OAuth. Native direct tools also have their own broad opt-in. Both have the server account's privileges; restrict to trusted clients and workspaces.
 - Tool output is capped. There is no automatic secret redaction of source files or Git diff; do not register projects containing secrets you are unwilling to expose to the chosen MCP client.
 - Hard links, concurrent filesystem mutations, Windows junctions, malicious Git configs, child process cleanup, and runtime sandboxing need further hardening before production use.
 - This patch is experimental. Do not expose a workstation directly over unauthenticated HTTP.
@@ -164,11 +290,18 @@ On Node.js 22+:
 npm test
 ```
 
-These test the workspace helper, not an end-to-end ChatGPT MCP connection.
+These test the workspace, process lifecycle and direct-mode policy helpers. After installing into T3, run the focused integration tests:
+
+```powershell
+vp test run apps/server/src/mcp/toolkits/developer/DirectBridge.test.ts apps/server/src/mcp/McpToolAccess.test.ts apps/server/src/mcp/threadAccess.test.ts
+vp run --filter t3 typecheck
+```
+
+The integration tests exercise production MCP registration, provider-free sessions, native browser calls, image passthrough, OAuth limits and session ownership. They use a simulated browser host; they do not establish an end-to-end remote ChatGPT connection or validate a physical device.
 
 ## What still needs completing
 
-- Compile/typecheck against the pinned T3 Code revision; test OAuth scopes and router registration.
+- Revalidate against each upstream revision and test the real remote OAuth connection.
 - Add full end-to-end integration tests, per-project allowlisting and approval UI for risky scripts.
 - Add robust process cancellation and OS sandboxing, Git diff secret filtering, audit logs and Windows coverage.
 - Add backpressure and predictable tool-response sizes for long ChatGPT sessions.

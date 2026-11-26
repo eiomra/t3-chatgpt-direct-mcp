@@ -1,0 +1,43 @@
+name: Validate macOS launcher
+on:
+  workflow_dispatch:
+  push:
+    paths: ['start.command', 'start-macos.sh', 'scripts/**', 'overlay/**', 'tests/**', '.github/workflows/validate-macos.yml']
+  pull_request:
+    paths: ['start.command', 'start-macos.sh', 'scripts/**', 'overlay/**', 'tests/**', '.github/workflows/validate-macos.yml']
+permissions:
+  contents: read
+jobs:
+  native-mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: overlay
+      - uses: actions/checkout@v4
+        with:
+          repository: pingdotgg/t3code
+          ref: main
+          path: t3code
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb
+        with:
+          node-version-file: t3code/package.json
+          run-install: false
+          cache: false
+      - name: Check shell entry points
+        working-directory: overlay
+        run: |
+          bash -n start-macos.sh
+          bash -n start.command
+          bash start-macos.sh --help
+          bash start.command --help
+      - name: Test portable installer and direct tool helpers
+        working-directory: overlay
+        run: node --experimental-strip-types --test tests/*.test.ts
+      - name: Install T3 dependencies
+        working-directory: t3code
+        run: vp i --frozen-lockfile
+      - name: Verify native startup and supervised shutdown
+        working-directory: overlay
+        run: node tests/macos-startup.integration.mjs "$GITHUB_WORKSPACE/t3code" "$RUNNER_TEMP/t3-mac-startup"

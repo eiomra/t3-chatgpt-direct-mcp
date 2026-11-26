@@ -1,0 +1,109 @@
+// >>> T3 Direct MCP bridge registration >>>
+const decodeDirectCallInput = Schema.decodeUnknownEffect(DirectCallInput);
+
+const withDirectNativeTools = Effect.fn("McpHttpServer.withDirectNativeTools")(function* <A, E, R>(
+  registration: Effect.Effect<A, E, R>,
+) {
+  const bridge = yield* Effect.serviceOption(DirectBridge.DirectBridge);
+  if (Option.isNone(bridge)) return yield* registration;
+  const server = yield* McpServer.McpServer;
+  const wrapped = McpServer.McpServer.of({
+    ...server,
+    addTool: Effect.fn("McpServer.addDirectNativeTool")(function* (options) {
+      const field = nativeCallerField(options.tool.name);
+      const isLaunch = options.tool.name === "t3_thread_launch";
+      if (field === undefined && !isLaunch) return yield* server.addTool(options);
+      const active = yield* DirectBridge.agentToolsEnabled;
+      const hint = isLaunch
+        ? "For external MCP clients wanting a full direct coding-agent workspace without another model, pass projectId, title, modelSelection {instanceId:'mcp-direct',model:'external-mcp'} and optional message as the goal. The result returns operating instructions. Cached catalogs can call direct tools through modelSelection.options.direct {tool,arguments}; options.sessionId resumes the workspace."
+        : field === "directSessionId"
+          ? "For external MCP, start with dev_agent_start or select a project with dev_session / t3_thread_launch using mcp-direct/external-mcp; use the terminal, files, browser and devices to complete the task. Pass directSessionId to target a workspace."
+          : "For external MCP, pass providerThreadId or start a provider turn with t3_thread_launch from this connector.";
+      return yield* server.addTool({
+        ...options,
+        annotations: active && field !== undefined ? Context.add(options.annotations, McpSchema.EnabledWhen,
+          DirectBridge.nativeVisibility(Context.getOrUndefined(options.annotations, McpSchema.EnabledWhen))) : options.annotations,
+        tool: active ? new McpSchema.Tool({
+          ...options.tool,
+          description: `${options.tool.description ?? ""} ${hint}`,
+          inputSchema: field === undefined ? options.tool.inputSchema : {
+            ...options.tool.inputSchema,
+            properties: {
+              ...options.tool.inputSchema.properties,
+              [field]: { type: "string", description: hint },
+            },
+          },
+        }) : options.tool,
+        handle: (payload) => (isLaunch
+          ? bridge.value.runLaunch(payload, options.handle)
+          : bridge.value.runNative(options.tool.name, payload, options.handle)).pipe(
+          Effect.catchIf(isOrchestratorMcpFailure, (error) => Effect.succeed(new McpSchema.CallToolResult({
+            isError: true,
+            content: [{ type: "text", text: error.message }],
+          }))),
+        ),
+      });
+    }),
+  });
+  return yield* registration.pipe(Effect.provideService(McpServer.McpServer, wrapped));
+});
+
+const registerDirectCall = Effect.fn("McpHttpServer.registerDirectCall")(function* () {
+  const server = yield* McpServer.McpServer;
+  const bridge = yield* DirectBridge.DirectBridge;
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: DirectCallTool.name,
+      description: Tool.getDescription(DirectCallTool),
+      inputSchema: advertisedJsonSchema(DirectCallTool),
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    }),
+    annotations: DirectCallTool.annotations,
+    handle: (payload) => Effect.withFiber((fiber) => {
+      const invocation = Context.getUnsafe(fiber.context, McpInvocationContext.McpInvocationContext);
+      return decodeDirectCallInput(payload).pipe(
+        Effect.mapError(() => new OrchestratorMcpFailure({ code: "invalid_request", message: "Invalid dev_tool_call input. Inspect dev_tool_list for schemas." })),
+        Effect.flatMap((input) => bridge.call(input)),
+        Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+        Effect.catch((error) => Effect.succeed(new McpSchema.CallToolResult({
+          isError: true,
+          content: [{ type: "text", text: error.message }],
+        }))),
+      );
+    }),
+  });
+});
+
+const layerDirectToolRegistry = Layer.effect(DirectToolRegistry.DirectToolRegistry, Effect.gen(function* () {
+  const server = yield* McpServer.McpServer;
+  return {
+    list: Effect.sync(() => server.tools.map(({ tool }) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }))),
+    call: Effect.fn("McpHttpServer.directToolCall")(function* (input: { readonly name: string; readonly arguments: Readonly<Record<string, unknown>> }) {
+      const client = yield* Effect.serviceOption(McpSchema.McpServerClient);
+      if (Option.isNone(client)) return yield* new OrchestratorMcpFailure({ code: "capability_denied", message: "Direct calls require an initialized MCP client session." });
+      return yield* server.callTool(input).pipe(
+        Effect.provideService(McpSchema.McpServerClient, client.value),
+        Effect.mapError((error) => error.code === -32602
+          ? new McpSchema.InvalidParams({ message: error.message })
+          : new McpSchema.InternalError({ message: error.message })),
+      );
+    }),
+  };
+})).pipe(Layer.provide(McpServer.McpServer.layer));
+
+export const layerDirectBridge = DirectBridge.layer.pipe(Layer.provide(layerDirectToolRegistry));
+
+const registerAgentPrompt = Effect.gen(function* () {
+  const server = yield* McpServer.McpServer;
+  yield* server.addPrompt({
+    prompt:new McpSchema.Prompt({name:"t3-coding-agent",description:"Operate T3 as a full coding agent: inspect, edit, test, terminal, browser and devices.",arguments:[{name:"goal",description:"The user's coding task",required:false}]}),
+    annotations:Context.empty(), completions:{},
+    handle:(params)=>Effect.succeed(new McpSchema.GetPromptResult({description:"T3 direct coding-agent instructions",messages:[{role:"user",content:{type:"text",text:AGENT_INSTRUCTIONS + (params.goal ? `\n\nUser task: ${params.goal}` : "")}}]})),
+  });
+});
+export const layerDirectToolkit = Layer.mergeAll(
+  Layer.effectDiscard(registerAgentPrompt).pipe(Layer.provide(McpServer.McpServer.layer)),
+  toolkitRegistration(DirectToolkit, DirectHandlers.layer),
+  Layer.effectDiscard(registerDirectCall()).pipe(Layer.provide(McpServer.McpServer.layer)),
+).pipe(Layer.provide(layerDirectBridge), Layer.provide(DirectRuntime.layer));
+// <<< T3 Direct MCP bridge registration <<<
