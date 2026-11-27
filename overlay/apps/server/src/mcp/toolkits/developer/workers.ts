@@ -38,6 +38,7 @@ export type WorkerInput = {
   result?: string | undefined;
   evidence?: readonly string[] | undefined;
   artifacts?: readonly string[] | undefined;
+  autoAdvance?: boolean | undefined;
 };
 const fail = (message: string): never => { throw new WorkspaceError(message); };
 const text = (value: string, max: number) =>
@@ -45,6 +46,12 @@ const text = (value: string, max: number) =>
 const strings = (values: readonly string[], maxItems: number, maxLength: number) =>
   Array.isArray(values) && values.length <= maxItems && values.every((value) => text(value, maxLength));
 const terminal = (worker: Worker) => ["completed", "failed", "cancelled"].includes(worker.status);
+const activeOrReady = (team: WorkerTeam) => team.workers.find((worker) => worker.status === "claimed") ??
+  team.workers.find((worker) => worker.status === "queued" && worker.dependsOn.every((id) => team.workers.find((dependency) => dependency.id === id)?.status === "completed"));
+const dependenciesFor = (team: WorkerTeam | null, worker: Worker | null) => worker?.dependsOn.map((id) => {
+  const dependency = team!.workers.find((value) => value.id === id)!;
+  return { id, result: dependency.result.slice(0, 4000), evidence: dependency.evidence, artifacts: dependency.artifacts };
+}) ?? [];
 
 export class WorkerStore {
   private readonly pending = new Map<string, Promise<unknown>>();
@@ -131,8 +138,7 @@ export class WorkerStore {
       const selected = input.workerId === undefined ? undefined : team.workers.find((w) => w.id === input.workerId);
       if (input.workerId !== undefined && !selected) return fail("Worker not found in this session.");
       if (input.action === "next") {
-        const worker = selected ?? team.workers.find((w) => w.status === "claimed") ??
-          team.workers.find((w) => w.status === "queued" && w.dependsOn.every((id) => team.workers.find((d) => d.id === id)?.status === "completed"));
+        const worker = selected ?? activeOrReady(team);
         if (!worker || worker.status === "claimed") return { team, worker: worker ?? null };
         if (worker.status !== "queued" || worker.dependsOn.some((id) => team.workers.find((d) => d.id === id)?.status !== "completed"))
           return fail("Worker is not ready. Complete dependencies or explicitly retry a blocked worker first.");
@@ -154,6 +160,10 @@ export class WorkerStore {
         selected.status = input.status; selected.result = input.result!;
         selected.evidence = [...input.evidence ?? []]; selected.artifacts = [...input.artifacts ?? []];
         if (input.status === "queued") selected.claimId = null;
+        if (input.autoAdvance !== false && input.status !== "queued") {
+          const next = activeOrReady(team);
+          if (next?.status === "queued") { next.status = "claimed"; next.claimId = Crypto.randomUUID(); }
+        }
       } else if (input.action === "cancel") {
         if (input.expectedRevision !== team.revision) return fail("Worker queue changed; read status and use its expectedRevision.");
         const targets = selected ? [selected] : team.workers;
@@ -171,10 +181,23 @@ export function workerView(team: WorkerTeam | null, worker: Worker | null) {
     value.dependsOn.every((id) => team.workers.find((dependency) => dependency.id === id)?.status === "completed")).map((value) => value.id) ?? [];
   const claimed = team?.workers.some((value) => value.status === "claimed") ?? false;
   const phase = !team ? "planning" : completed ? "synthesis" : claimed || readyWorkerIds.length > 0 ? "work" : "blocked";
+  const target = worker?.status === "claimed" ? worker : team ? activeOrReady(team) ?? null : null;
+  const action = !team ? "plan" : completed ? "synthesize" : target?.status === "claimed" ? "execute" : target ? "claim" : "resolve-blocker";
   return {
     providerInstanceId: "mcp-direct", executor: "current-mcp-model", executionMode: "client-driven",
     independentBackgroundAgent: false, isolatedModelContexts: false,
     phase,
+    continuation: {
+      action,
+      remaining: team?.workers.filter((value) => value.status !== "completed").length ?? 0,
+      worker: target && { id: target.id, question: target.question, status: target.status, claimId: target.claimId },
+      dependencies: dependenciesFor(team, target),
+      claimCall: action === "claim" && team && target ? { tool: "dev_agent_workers", arguments: { sessionId: team.sessionId, action: "next", workerId: target.id } } : null,
+      reportAfterWork: action === "execute" && team && target ? {
+        tool: "dev_agent_workers", arguments: { sessionId: team.sessionId, action: "report", workerId: target.id, claimId: target.claimId, expectedRevision: team.revision },
+        requiredFields: ["status", "result", "evidence", "artifacts"],
+      } : null,
+    },
     readyWorkerIds,
     team: team && {
       sessionId: team.sessionId, goal: team.goal, constraints: team.constraints, plan: team.plan,
@@ -183,11 +206,11 @@ export function workerView(team: WorkerTeam | null, worker: Worker | null) {
       workers: team.workers.map(({ id, status, dependsOn }) => ({ id, status, dependsOn })),
     },
     worker,
-    dependencies: worker?.dependsOn.map((id) => {
-      const dependency = team!.workers.find((value) => value.id === id)!;
-      return { id, result: dependency.result.slice(0, 4000), evidence: dependency.evidence, artifacts: dependency.artifacts };
-    }) ?? [],
-    next: (phase === "blocked" ? "No worker is ready. Inspect blocked/failed/cancelled dependencies, resolve or retry them, or report the concrete blocker. Do not poll for a model that is not running. " : phase === "synthesis" ? "Worker reports are complete. Synthesize and verify the final saved deliverable before completing the agent checkpoint. " : "") +
-      "You are the connected model provider and coordinator. Pull a ready worker with action=next, answer its question by doing real tool work, save/verify artifacts, then report with workerId, claimId and expectedRevision. Repeat and synthesize the completed results. A claimed worker awaits your tool calls; it is not another running model. For blocked work, report the concrete question/blocker and continue other ready workers. Preserve the goal and constraints. Inspect action=status with workerId for full dependency results. No separate provider setup is needed. Cancellation updates this queue only; stop any commands/tabs you started separately.",
+    dependencies: dependenciesFor(team, worker),
+    next: (phase === "blocked" ? "No worker is ready. Inspect and resolve the concrete dependency blockers, retry when possible, or report the blocker. Do not poll for a model that is not running. " :
+      phase === "synthesis" ? "All worker reports are complete. Synthesize and verify the final saved deliverable before completing the agent checkpoint. " :
+      phase === "planning" ? "Create the plan and worker questions, then start the authorized work. " :
+      "Work remains. Follow continuation: execute its claimed worker question with real tools, or use claimCall first if action=claim. Report verified results using reportAfterWork; the response hands you the next question automatically. During task execution, continue these handoffs instead of ending with an assignment table or one worker's status. Lack of independent parallel models does not block your own tool work. ") +
+      "You are the connected model provider and coordinator. Preserve the goal, constraints and the user's latest instructions, including requests to pause or only report status. A claim is a work request for you, not a separate running model. Inspect status with workerId for full dependency results. Cancellation changes this queue only; stop commands/tabs separately.",
   };
 }

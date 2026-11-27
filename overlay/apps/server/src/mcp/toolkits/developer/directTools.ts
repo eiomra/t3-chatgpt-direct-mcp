@@ -123,10 +123,11 @@ const AgentStatus = Tool.make("dev_agent_status", {
 const AgentWorkers = Tool.make("dev_agent_workers", {
   ...common,
   description:
-    "Coordinate workers using ChatGPT/current MCP model as the provider. plan saves a plan, original constraints and worker questions; next returns a ready question for YOU to execute with real tools; report saves results/evidence/artifacts with claimId and expectedRevision; status resumes; cancel cancels queue work. Dependencies require completed results. Repeat next/work/report, then synthesize and verify. This client-driven queue needs no Codex/Claude and does not start parallel model contexts or new chat turns.",
+    "Execute worker questions using the current model. plan saves questions/constraints; next claims the first. report saves verified results/evidence/artifacts and automatically hands off the next ready question. Execute continuation.worker with real tools, report with claimId and expectedRevision, then repeat until synthesis. autoAdvance=false leaves the next question queued. status resumes; cancel cancels queue work. No additional provider, parallel model contexts or automatic chat turns are supplied.",
   parameters: Schema.Struct({
     sessionId: ThreadId,
     action: Schema.Literals(["plan", "next", "report", "status", "cancel"]),
+    autoAdvance: Schema.optional(Schema.Boolean),
     expectedRevision: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     plan: Schema.optional(Schema.Array(Schema.String.check(Schema.isMaxLength(2000))).check(Schema.isMaxLength(50))),
     constraints: Schema.optional(Schema.Array(Schema.String.check(Schema.isMaxLength(2000))).check(Schema.isMaxLength(20))),

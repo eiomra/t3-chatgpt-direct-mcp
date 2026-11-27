@@ -89,6 +89,12 @@ These are distinct saved work requests executed by the connected model in its cu
 
 After restarting the updated overlay and refreshing ChatGPT's tools, ask: **"Act as the connected model provider and coordinator. Create a plan and worker questions with dev_agent_workers, execute them yourself with T3 tools, report verified results, and continue until the final deliverable is saved. Preserve the original task restrictions."** Cached catalogs can call `dev_agent_workers` through the existing `t3_thread_launch` `options.direct` route.
 
+### Continue after each worker report
+
+`report` now atomically claims the next ready question unless `autoAdvance:false` is supplied. The response keeps the reported `worker` for compatibility and adds `continuation`: `execute` carries the next question, dependencies and `reportAfterWork` arguments; `claim` carries `claimCall` when work is ready but not claimed; `synthesize` means combine and verify the final deliverable; `resolve-blocker` means no question can progress. Keep the queue revision from the latest response. Repeating an identical report does not claim another worker or overwrite newer progress. A blocked/failed question hands off independent ready work; unresolved dependencies remain blocked.
+
+During task execution, ChatGPT should follow these handoffs instead of ending after an assignment table or a single result. Absence of independent parallel models does not prevent the current model from doing the remaining questions. Existing saved queues need no migration: resume with status/next. This supplies the next work request in the tool result; it cannot force ChatGPT to keep its turn open or start another turn. The user can request a pause or status-only response at any point.
+
 ### Model transport is separate from tool transport
 
 Client identity and negotiated capabilities are read from both legacy sessions and newer request-scoped transports. The cached-tool shim supports an initialized MCP `2025-06-18` request without changing its negotiated capabilities. For other request-scoped protocol versions, refresh the catalog and use dedicated tools; the shim rejects rather than inventing a different protocol or reverse model channel.

@@ -259,6 +259,10 @@ it.effect("the current model coordinates workers through real MCP calls and cach
       const saved = yield* call("dev_agent_workers", { sessionId, action: "report", workerId: "find", claimId: first.worker!.claimId,
         expectedRevision: first.team.revision, status: "completed", result: "Verified fixture listing evidence", evidence: ["https://example.test/jobs/1"], artifacts: ["results.txt"] });
       expect(saved.isError).not.toBe(true);
+      expect(saved.structuredContent).toMatchObject({ continuation: { action: "execute", remaining: 1,
+        worker: { id: "review", question: "Review saved evidence", status: "claimed" },
+        dependencies: [{ id: "find", result: "Verified fixture listing evidence" }],
+      } });
       const next = yield* call("dev_agent_workers", { sessionId, action: "next" });
       const second = yield* decodeReply(next.structuredContent);
       expect(second.worker?.id).toBe("review");
