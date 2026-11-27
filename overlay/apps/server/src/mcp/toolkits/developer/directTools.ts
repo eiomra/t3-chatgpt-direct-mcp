@@ -31,7 +31,7 @@ const target = {
 const result = Schema.Record(Schema.String, Schema.Unknown);
 const Capabilities = Tool.make("dev_capabilities", {
   ...common,
-  description: "Discover enabled direct MCP permissions. No provider or agent turn is started.",
+  description: "Check direct task permissions and execution tools. You are the agent; no additional provider or sampling channel is required for enabled direct tools. Start research, browser, file or coding work with dev_agent_start.",
   parameters: Schema.Struct({ environmentId: OrchestratorMcpEnvironmentTarget }),
   success: result,
 })
@@ -103,7 +103,7 @@ export const DirectCallTool = Tool.make("dev_tool_call", {
 const AgentStart = Tool.make("dev_agent_start", {
   ...common,
   description:
-    "Start or resume the controlling model as a coding agent in T3. Returns operating instructions, workspace, effective permissions and a durable progress checkpoint. Use terminal, source search, edits, Git, browser and devices to complete tasks; no nested provider starts. Call this first for implementation work.",
+    "Start or resume yourself as the agent for research, browser, file or coding work. Returns tools, operating instructions and a durable checkpoint; then keep calling terminal/files/browser tools until the deliverable is verified. No Codex/Claude provider is needed and no independent background agent starts. Call this first for task execution.",
   parameters: Schema.Struct({
     ...target,
     goal: Schema.optional(Schema.String.check(Schema.isMaxLength(16000))),

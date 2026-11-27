@@ -63,6 +63,16 @@ TypeScript lines marked `suggestion` are informational; compilation errors still
 
 ## Use T3 as ChatGPT's coding-agent workspace
 
+### Direct task execution is the default in agent mode
+
+The current ChatGPT model is the executor for research, browsing, file management and coding. A configured Codex/Claude provider is not required. Start with `dev_agent_start({projectId, goal})`, then keep using terminal, file and browser tools until the deliverable is saved and verified. A new workspace or a `Starting` thread is not completed work, and checkpoints do not keep a model running after the chat turn ends.
+
+For cached catalogs, `t3_thread_launch({projectId, title, message})` now creates that direct workspace when agent tools are enabled: omit `modelSelection`. Explicit `mcp-direct` / `external-mcp` selection and `options.direct` remain compatible. Native agents already inside T3 threads, and servers with direct agent tools disabled, retain their native launch behavior.
+
+An outside client naming a separate provider must now set `modelSelection.options.allowProviderLaunch=true`. Use that option only when the user explicitly requests another provider agent; it is removed before forwarding to the provider. Requests to “use T3 agent tools” or “continue working” should use the current chat's direct tool loop.
+
+After updating the overlay, stop and restart its services with `start.ps1 -AgentMode` on Windows or `bash start-macos.sh --agent-mode` on Mac, then refresh the ChatGPT app's tools/instructions. For an existing research task, ask: **“Use the T3 direct tools yourself. Resume from the saved files/checkpoint, verify sources, and progressively write the requested results. Continue until the deliverable is complete or report a concrete blocker. Do not launch another model.”** Preserve the task's original constraints, including any restriction against submitting applications or contacting people.
+
 ### Model transport is separate from tool transport
 
 `dev_capabilities` reports `modelTransport` from the connected client's negotiated MCP capabilities. An HTTP/SSE connection and a working terminal/browser do not establish that T3 can request model generations. If `sampling` is false, the connection has not advertised `sampling/createMessage`, and the server must not attempt reverse model requests. If it is true, an actual round-trip and a native T3 provider adapter are still needed. The existing direct workspace is not such a provider adapter; its progress checkpoints do not create native T3 runs.

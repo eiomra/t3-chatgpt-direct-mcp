@@ -82,6 +82,10 @@ export const layer = McpToolAccess.toLayer(DirectToolkit, {
       return {
         modelTransport: modelTransport(Option.getOrUndefined(client)),
         providerRequired: false,
+        executionMode: "direct",
+        executor: "current-mcp-model",
+        independentBackgroundAgent: false,
+        next: "Use dev_agent_start, then execute the task with file, terminal and browser tools yourself. Do not configure another model provider for direct tasks.",
         access: scope.client?.access ?? "provider-thread",
         write: (yield* enabled("T3_DIRECT_MCP_ENABLE_WRITE")),
         scripts: (yield* enabled("T3_DIRECT_MCP_ENABLE_EXEC")),

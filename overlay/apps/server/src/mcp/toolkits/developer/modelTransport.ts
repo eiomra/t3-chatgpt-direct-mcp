@@ -23,7 +23,7 @@ export function modelTransport(
         : "sampling-declared-not-yet-verified",
     explanation:
       sampling === undefined
-        ? "This MCP client has not declared sampling/createMessage support. The server cannot request model decisions through this connection. Streamable HTTP/SSE is a transport, not an LLM API. Direct tools remain available; they do not make the client a T3 provider."
+        ? "The current chat model can plan and execute enabled direct tools without another provider. This client has not declared sampling/createMessage, so only server-initiated model requests are unavailable; that does not block your normal tool loop. HTTP/SSE supplies transport, not an independent background model."
         : "The client declares sampling/createMessage. A reverse-request probe and a T3 provider adapter are still required; capability declaration alone does not establish a working harness.",
   };
 }

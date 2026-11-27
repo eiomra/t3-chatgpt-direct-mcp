@@ -253,9 +253,7 @@ it.effect("native browser calls work without provider runs and preserve MCP imag
           }).pipe(Effect.forkScoped);
           yield* Deferred.await(ready);
           const unselected = yield* call("preview_open", { url: "https://example.test/" });
-          expect(unselected.content).toEqual([
-            { type: "text", text: expect.stringContaining("dev_session") },
-          ]);
+          expect(unselected.isError).toBe(true);
           const bridge = yield* DirectBridge.DirectBridge;
           const launchInput = {
             projectId,
@@ -269,8 +267,8 @@ it.effect("native browser calls work without provider runs and preserve MCP imag
                 Effect.die("A provider-free launch must not call the provider launch handler"),
               )
               .pipe(Effect.provideService(Invocation.McpInvocationContext, invocation));
-          expect((yield* launch({ ...launchInput, attachments: [] }).pipe(Effect.flip)).code).toBe(
-            "invalid_request",
+          expect((yield* launch({ ...launchInput, attachments: [{ id: "task-file" }] }).pipe(Effect.flip)).code).toBe(
+            "capability_denied",
           );
           const created = yield* launch(launchInput);
           if (!isCallToolResult(created)) return yield* Effect.die("Unexpected input request");
@@ -367,6 +365,27 @@ it.effect("rejects unauthorized, narrowed and cross-client sessions before nativ
   ),
 );
 
+it.effect("external agent work defaults to direct execution and refuses an accidental provider launch", () =>
+  enabled(
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* Effect.gen(function* () {
+        const bridge = yield* DirectBridge.DirectBridge;
+        const goal = "Research verified vacancies and record them progressively in the laptop file. Do not submit applications.";
+        const started = yield* bridge.runLaunch({ projectId, title: "Vacancy research", message: goal }, () => Effect.die("A direct task must not launch a provider"));
+        expect(isCallToolResult(started)).toBe(true);
+        if (!isCallToolResult(started)) return;
+        expect(started.structuredContent).toMatchObject({ providerStarted: false, modelSelection: { instanceId: "mcp-direct", model: "external-mcp" }, checkpoint: { goal }, runId: null });
+        const sessionId = yield* sessionIdOf(started);
+        expect(f.shells.get(sessionId)?.providerInstanceId).toBe("mcp-direct");
+        const refused = yield* bridge.runLaunch({ projectId, title: "Research", modelSelection: { instanceId: "codex", model: "gpt-5.3-codex" } }, () => Effect.die("An implicit provider switch must be refused")).pipe(Effect.flip);
+        expect(refused.message).toContain("allowProviderLaunch");
+        expect(f.commands).toEqual(["thread.create"]);
+      }).pipe(Effect.provideService(Invocation.McpInvocationContext, invocation), Effect.provide(f.layer));
+    }),
+  ),
+);
+
 it.effect("uses only the active run explicitly named or launched by the OAuth client", () =>
   enabled(
     Effect.gen(function* () {
@@ -392,7 +411,7 @@ it.effect("uses only the active run explicitly named or launched by the OAuth cl
           providerInstanceId: active.providerInstanceId,
         });
         expect(result.payload).toEqual({ task: "Probe" });
-        yield* bridge.runLaunch({ projectId, title: "Fixture" }, () =>
+        yield* bridge.runLaunch({ projectId, title: "Fixture", modelSelection: { instanceId: "codex", model: "test-model", options: { allowProviderLaunch: true } } }, () =>
           Effect.succeed(
             new McpSchema.CallToolResult({
               structuredContent: { threadId: id, runId: active.activeRunId },
@@ -467,7 +486,7 @@ it.effect("bootstraps the agent, guards PTYs and supports cached-catalog direct 
         expect(started.isError).not.toBe(true);
         expect(started.structuredContent).toMatchObject({
           providerStarted: false,
-          instructions: expect.stringContaining("inspect-edit-test"),
+          execution: { mode: "direct", executor: "current-mcp-model", independentBackgroundAgent: false },
           checkpoint: { goal: "Implement and verify a change", status: "working", revision: 1 },
         });
         const prompt = yield* (yield* McpServer.McpServer).getPromptResult({

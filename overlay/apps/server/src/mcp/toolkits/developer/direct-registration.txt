@@ -15,7 +15,7 @@ const withDirectNativeTools = Effect.fn("McpHttpServer.withDirectNativeTools")(f
       if (field === undefined && !isLaunch) return yield* server.addTool(options);
       const active = yield* DirectBridge.agentToolsEnabled;
       const hint = isLaunch
-        ? "For external MCP clients wanting a full direct coding-agent workspace without another model, pass projectId, title, modelSelection {instanceId:'mcp-direct',model:'external-mcp'} and optional message as the goal. The result returns operating instructions. Cached catalogs can call direct tools through modelSelection.options.direct {tool,arguments}; options.sessionId resumes the workspace."
+        ? "You are the agent. For research, browser, file and coding tasks, pass projectId, title and message and omit modelSelection to start a direct workspace; continue using its tools yourself. No provider setup is needed. Only an explicit user request for a separate provider permits modelSelection.options.allowProviderLaunch=true with that model. Cached catalogs can call direct tools through mcp-direct/external-mcp with options.direct {tool,arguments} and options.sessionId."
         : field === "directSessionId"
           ? "For external MCP, start with dev_agent_start or select a project with dev_session / t3_thread_launch using mcp-direct/external-mcp; use the terminal, files, browser and devices to complete the task. Pass directSessionId to target a workspace."
           : "For external MCP, pass providerThreadId or start a provider turn with t3_thread_launch from this connector.";
@@ -25,7 +25,7 @@ const withDirectNativeTools = Effect.fn("McpHttpServer.withDirectNativeTools")(f
           DirectBridge.nativeVisibility(Context.getOrUndefined(options.annotations, McpSchema.EnabledWhen))) : options.annotations,
         tool: active ? new McpSchema.Tool({
           ...options.tool,
-          description: `${options.tool.description ?? ""} ${hint}`,
+          description: isLaunch ? `${hint} ${options.tool.description ?? ""}` : `${options.tool.description ?? ""} ${hint}`,
           inputSchema: field === undefined ? options.tool.inputSchema : {
             ...options.tool.inputSchema,
             properties: {
@@ -96,9 +96,9 @@ export const layerDirectBridge = DirectBridge.layer.pipe(Layer.provide(layerDire
 const registerAgentPrompt = Effect.gen(function* () {
   const server = yield* McpServer.McpServer;
   yield* server.addPrompt({
-    prompt:new McpSchema.Prompt({name:"t3-coding-agent",description:"Operate T3 as a full coding agent: inspect, edit, test, terminal, browser and devices.",arguments:[{name:"goal",description:"The user's coding task",required:false}]}),
+    prompt:new McpSchema.Prompt({name:"t3-coding-agent",description:"Operate T3 directly for research, files, coding, terminal and browser tasks; no separate provider is needed.",arguments:[{name:"goal",description:"The user's coding task",required:false}]}),
     annotations:Context.empty(), completions:{},
-    handle:(params)=>Effect.succeed(new McpSchema.GetPromptResult({description:"T3 direct coding-agent instructions",messages:[{role:"user",content:{type:"text",text:AGENT_INSTRUCTIONS + (params.goal ? `\n\nUser task: ${params.goal}` : "")}}]})),
+    handle:(params)=>Effect.succeed(new McpSchema.GetPromptResult({description:"T3 direct agent instructions",messages:[{role:"user",content:{type:"text",text:AGENT_INSTRUCTIONS + (params.goal ? `\n\nUser task: ${params.goal}` : "")}}]})),
   });
 });
 export const layerDirectToolkit = Layer.mergeAll(

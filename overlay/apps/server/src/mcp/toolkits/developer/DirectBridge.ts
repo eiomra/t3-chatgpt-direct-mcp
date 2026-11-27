@@ -36,6 +36,7 @@ import * as NodePath from "node:path";
 import { AGENT_INSTRUCTIONS, AgentSessionStore, type AgentUpdate } from "./agent.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as DirectToolRegistry from "./DirectToolRegistry.ts";
+import { routeAgentLaunch } from "./launchPolicy.ts";
 
 const denied = (message: string) =>
   new OrchestratorMcpFailure({ code: "capability_denied", message });
@@ -58,7 +59,7 @@ export const nativeVisibility = (original: Context.Service.Shape<typeof McpSchem
     return ceiling.runtimeMode === "full-access" && ceiling.interactionMode === "default";
   };
 const selectWorkspace =
-  "Select a registered project with dev_session or t3_thread_launch using modelSelection {instanceId:'mcp-direct',model:'external-mcp'} and no message.";
+  "Select a registered project with dev_agent_start, or t3_thread_launch with projectId, title and message and no modelSelection; then continue using direct tools yourself.";
 const ownerPrefix = (sessionId: string) =>
   `mcp-direct:${NodeCrypto.createHash("sha256").update(sessionId).digest("hex")}:`;
 const directModel = { instanceId: ProviderInstanceId.make("mcp-direct"), model: "external-mcp" };
@@ -244,9 +245,15 @@ const make = Effect.gen(function* () {
     const authorized = requireClient().pipe(
       Effect.provideService(Invocation.McpInvocationContext, scope),
     );
-    if (isDirectLaunch(payload)) {
+    let launchPayload = payload;
+    if (yield* agentToolsEnabled) {
+      const route = routeAgentLaunch(payload);
+      if (route.kind === "refuse") return yield* denied(route.message);
+      launchPayload = route.payload;
+    }
+    if (isDirectLaunch(launchPayload)) {
       const outer = yield* authorized;
-      const input = yield* decodeDirectLaunch(payload).pipe(
+      const input = yield* decodeDirectLaunch(launchPayload).pipe(
         Effect.mapError(
           () =>
             new OrchestratorMcpFailure({
@@ -334,10 +341,10 @@ const make = Effect.gen(function* () {
         content: [{ type: "text", text }],
       });
     }
-    const result = yield* handle(payload);
+    const result = yield* handle(launchPayload);
     if (isCallToolResult(result) && !result.isError) {
       const launched = decodeLaunchedRun(result.structuredContent);
-      const target = decodeLaunchTarget(payload);
+      const target = decodeLaunchTarget(launchPayload);
       if (
         Option.isSome(launched) &&
         Option.isSome(target) &&
@@ -408,6 +415,12 @@ const make = Effect.gen(function* () {
       projectId: thread.projectId,
       workspaceRoot: root,
       providerStarted: false,
+      execution: {
+        mode: "direct",
+        executor: "current-mcp-model",
+        independentBackgroundAgent: false,
+        next: "Perform the task through terminal, files and browser tools in this conversation. A workspace/checkpoint is not completed work. Continue calling tools until the deliverable is verified or a concrete blocker requires the user.",
+      },
       instructions: AGENT_INSTRUCTIONS,
       checkpoint,
       capabilities: {
@@ -421,7 +434,7 @@ const make = Effect.gen(function* () {
         execute: "dev_tool_call",
         terminal: "dev_terminal",
       },
-      next: "Read applicable AGENTS.md, inspect Git status and source, then implement, test and review. Use dev_agent_update to checkpoint progress. Keep sessionId for resume and explicit native tool targeting.",
+      next: "Read the task files and applicable instructions, then take the next real action through files, terminal or browser. Save and verify results, checkpoint progress and continue until done. This workspace is not a separate running agent; do not stop at a thread link or Starting status.",
     };
   });
   const agentStatus = Effect.fn("DirectBridge.agentStatus")(function* (sessionId: ThreadId) {
