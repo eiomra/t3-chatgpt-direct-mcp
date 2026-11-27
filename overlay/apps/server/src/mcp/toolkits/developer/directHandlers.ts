@@ -2,8 +2,8 @@ import { enabled } from "./flags.ts";
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { McpSchema } from "effect/ai";
-import { modelTransport } from "./modelTransport.ts";
+import { modelTransport, connectedProvider } from "./modelTransport.ts";
+import { clientProfile } from "./mcpClient.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { readCaller, unavailable } from "../../threadAccess.ts";
@@ -12,6 +12,7 @@ import * as DirectBridge from "./DirectBridge.ts";
 import * as DirectRuntime from "./DirectRuntime.ts";
 import * as DirectTerminal from "./DirectTerminal.ts";
 import { DirectToolkit } from "./directTools.ts";
+export { initializedClient } from "./mcpClient.ts";
 
 const optIn = (flag: string) => enabled(flag).pipe(Effect.flatMap((allowed) =>
   allowed
@@ -58,6 +59,12 @@ export const layer = McpToolAccess.toLayer(DirectToolkit, {
   dev_agent_status: McpToolAccess.reads((input) =>
     Effect.flatMap(DirectBridge.DirectBridge, (bridge) => bridge.agentStatus(input.sessionId)),
   ),
+  dev_agent_workers: McpToolAccess.writesEnvironment((input, recheck) =>
+    Effect.gen(function* () {
+      yield* recheck;
+      return yield* (yield* DirectBridge.DirectBridge).workers(input);
+    }),
+  ),
   dev_agent_update: McpToolAccess.writesEnvironment((input, recheck) =>
     Effect.gen(function* () {
       yield* recheck;
@@ -78,9 +85,13 @@ export const layer = McpToolAccess.toLayer(DirectToolkit, {
   dev_capabilities: McpToolAccess.reads(() =>
     Effect.gen(function* () {
       const scope = yield* Invocation.McpInvocationContext;
-      const client = yield* Effect.serviceOption(McpSchema.McpServerClient);
+      const client = yield* clientProfile;
+      const agentTools = yield* enabled("T3_DIRECT_MCP_ENABLE_AGENT_TOOLS");
+      const ceiling = Invocation.clientModeCeiling(scope.client);
+      const canCoordinate = agentTools && !!scope.client && !scope.thread && !scope.client.linked && ceiling.runtimeMode === "full-access" && ceiling.interactionMode === "default";
       return {
         modelTransport: modelTransport(Option.getOrUndefined(client)),
+        connectedModelProvider: { ...connectedProvider(Option.getOrUndefined(client)), coordinator: canCoordinate, clientDrivenWorkers: canCoordinate },
         providerRequired: false,
         executionMode: "direct",
         executor: "current-mcp-model",
@@ -90,11 +101,12 @@ export const layer = McpToolAccess.toLayer(DirectToolkit, {
         write: (yield* enabled("T3_DIRECT_MCP_ENABLE_WRITE")),
         scripts: (yield* enabled("T3_DIRECT_MCP_ENABLE_EXEC")),
         shell: (yield* enabled("T3_DIRECT_MCP_ENABLE_SHELL")),
-        agentTools: (yield* enabled("T3_DIRECT_MCP_ENABLE_AGENT_TOOLS")),
+        agentTools,
         discovery: "dev_tool_list",
         session: "dev_session",
         agent: "dev_agent_start",
         checkpoint: "dev_agent_update",
+        workers: "dev_agent_workers",
         terminal: "dev_terminal",
         search: "dev_search",
         patch: "dev_patch_file",

@@ -1,4 +1,24 @@
 /** MCP model access is negotiated by the client; HTTP/SSE alone supplies none. */
+export function connectedProvider(client?: { clientInfo: { name: string; version: string } }) {
+  return {
+    providerInstanceId: "mcp-direct",
+    driverKind: "external-mcp",
+    displayName: "ChatGPT / connected MCP model",
+    models: [{ id: "external-mcp", label: "Current connected model" }],
+    client: client?.clientInfo.name ?? null,
+    executionMode: "client-driven",
+    coordinator: true,
+    clientDrivenWorkers: true,
+    workerTool: "dev_agent_workers",
+    independentBackgroundAgent: false,
+    isolatedModelContexts: false,
+    nativeT3Provider: false,
+    canRunChildTask: false,
+    canRunCrossProviderChildTask: false,
+    constraints: ["Use dev_agent_workers for plans and worker question/result loops executed by the current connected model. Native delegate_task starts independent provider runs and cannot target this client-driven provider. T3 cannot start a new ChatGPT turn through this adapter."],
+  };
+}
+
 export function modelTransport(
   client:
     | {

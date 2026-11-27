@@ -123,9 +123,9 @@ export function nativeCallerField(tool: string) {
 
 export function directToolPolicy(name: string, args: Readonly<Record<string, unknown>>) {
   if (PROVIDER_TOOLS.has(name))
-    return "This operation requires a provider-owned run, or starts/resumes a provider agent. It cannot run in model-free direct mode.";
+    return "This operation requires a provider-owned run, or starts/resumes a provider agent. For current ChatGPT/MCP-model workers, use dev_agent_workers to plan, pull questions, do tool work and report results.";
   if (!DIRECT_NATIVE_TOOLS.has(name))
-    return "This tool has not been reviewed for model-free direct execution.";
+    return "This tool has not been reviewed for direct execution by the connected model.";
   if (name === "t3_workflow" && !["list", "read", "questions", "store", "hooks", "cancel", "store_set", "store_delete"].includes(String(args.action)))
     return "Starting, signaling or resuming a workflow can launch a provider; use the native tool for those actions.";
   if (name === "schedule_task" && args.enabled !== false)

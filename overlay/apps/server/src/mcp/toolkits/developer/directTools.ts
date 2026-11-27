@@ -49,14 +49,14 @@ const ToolList = Tool.make("dev_tool_list", {
 const Session = Tool.make("dev_session", {
   ...common,
   description:
-    "Create and select a provider-free T3 workspace for this OAuth authorization. Then call preview, device, HTML, and worktree tools by their native names. Pass directSessionId to target a specific workspace, or use sessionId with dev_tool_call. Full-access/default OAuth and T3_DIRECT_MCP_ENABLE_AGENT_TOOLS=1 required.",
+    "Create and select a workspace for the connected MCP model provider for this OAuth authorization. Then call preview, device, HTML, and worktree tools by their native names. Pass directSessionId to target a specific workspace, or use sessionId with dev_tool_call. Full-access/default OAuth and T3_DIRECT_MCP_ENABLE_AGENT_TOOLS=1 required.",
   parameters: Schema.Struct({ ...target, title: Schema.optional(Schema.String) }),
   success: result,
 }).annotate(Tool.Destructive, false);
 const Command = Tool.make("dev_command", {
   ...common,
   description:
-    "Start a shell command in a registered project without an agent. Returns commandId immediately; read output, send stdin or stop with dev_command_control. PowerShell on Windows, sh elsewhere. Full-access OAuth and T3_DIRECT_MCP_ENABLE_SHELL=1 required. Commands have OS-user access, not a filesystem sandbox. Default timeout 2 minutes; maximum 1 hour.",
+    "Start a shell command in a registered project without spawning another model. Returns commandId immediately; read output, send stdin or stop with dev_command_control. PowerShell on Windows, sh elsewhere. Full-access OAuth and T3_DIRECT_MCP_ENABLE_SHELL=1 required. Commands have OS-user access, not a filesystem sandbox. Default timeout 2 minutes; maximum 1 hour.",
   parameters: Schema.Struct({
     ...target,
     command: Schema.String,
@@ -103,7 +103,7 @@ export const DirectCallTool = Tool.make("dev_tool_call", {
 const AgentStart = Tool.make("dev_agent_start", {
   ...common,
   description:
-    "Start or resume yourself as the agent for research, browser, file or coding work. Returns tools, operating instructions and a durable checkpoint; then keep calling terminal/files/browser tools until the deliverable is verified. No Codex/Claude provider is needed and no independent background agent starts. Call this first for task execution.",
+    "Start or resume yourself as the agent for research, browser, file or coding work. Returns tools, operating instructions and a durable checkpoint; then keep calling terminal/files/browser tools until the deliverable is verified. No Codex/Claude provider is needed and no independent background agent starts. Call this first for task execution. For plans and worker questions, continue with dev_agent_workers.",
   parameters: Schema.Struct({
     ...target,
     goal: Schema.optional(Schema.String.check(Schema.isMaxLength(16000))),
@@ -120,6 +120,30 @@ const AgentStatus = Tool.make("dev_agent_status", {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
+const AgentWorkers = Tool.make("dev_agent_workers", {
+  ...common,
+  description:
+    "Coordinate workers using ChatGPT/current MCP model as the provider. plan saves a plan, original constraints and worker questions; next returns a ready question for YOU to execute with real tools; report saves results/evidence/artifacts with claimId and expectedRevision; status resumes; cancel cancels queue work. Dependencies require completed results. Repeat next/work/report, then synthesize and verify. This client-driven queue needs no Codex/Claude and does not start parallel model contexts or new chat turns.",
+  parameters: Schema.Struct({
+    sessionId: ThreadId,
+    action: Schema.Literals(["plan", "next", "report", "status", "cancel"]),
+    expectedRevision: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    plan: Schema.optional(Schema.Array(Schema.String.check(Schema.isMaxLength(2000))).check(Schema.isMaxLength(50))),
+    constraints: Schema.optional(Schema.Array(Schema.String.check(Schema.isMaxLength(2000))).check(Schema.isMaxLength(20))),
+    workers: Schema.optional(Schema.Array(Schema.Struct({
+      id: Schema.String.check(Schema.isNonEmpty()).check(Schema.isMaxLength(80)),
+      question: Schema.String.check(Schema.isNonEmpty()).check(Schema.isMaxLength(8000)),
+      dependsOn: Schema.optional(Schema.Array(Schema.String.check(Schema.isMaxLength(80))).check(Schema.isMaxLength(16))),
+    })).check(Schema.isMaxLength(64))),
+    workerId: Schema.optional(Schema.String.check(Schema.isMaxLength(80))),
+    claimId: Schema.optional(Schema.String.check(Schema.isMaxLength(80))),
+    status: Schema.optional(Schema.Literals(["completed", "blocked", "failed", "queued"])),
+    result: Schema.optional(Schema.String.check(Schema.isMaxLength(16000))),
+    evidence: Schema.optional(Schema.Array(Schema.String.check(Schema.isMaxLength(2000))).check(Schema.isMaxLength(40))),
+    artifacts: Schema.optional(Schema.Array(Schema.String.check(Schema.isMaxLength(1000))).check(Schema.isMaxLength(40))),
+  }),
+  success: result,
+}).annotate(Tool.Destructive, false);
 const AgentUpdate = Tool.make("dev_agent_update", {
   ...common,
   description:
@@ -158,6 +182,7 @@ export const DirectToolkit = Toolkit.make(
   AgentStart,
   AgentStatus,
   AgentUpdate,
+  AgentWorkers,
   TerminalTool,
   Capabilities,
   ToolList,

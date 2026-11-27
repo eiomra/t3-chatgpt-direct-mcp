@@ -12,20 +12,23 @@ const withDirectNativeTools = Effect.fn("McpHttpServer.withDirectNativeTools")(f
     addTool: Effect.fn("McpServer.addDirectNativeTool")(function* (options) {
       const field = nativeCallerField(options.tool.name);
       const isLaunch = options.tool.name === "t3_thread_launch";
-      if (field === undefined && !isLaunch) return yield* server.addTool(options);
+      const isCapabilities = options.tool.name === "orchestrator_capabilities";
+      if (field === undefined && !isLaunch && !isCapabilities) return yield* server.addTool(options);
       const active = yield* DirectBridge.agentToolsEnabled;
-      const hint = isLaunch
+      const hint = isCapabilities
+        ? "Includes ChatGPT/current connected MCP model as a client-driven provider. Use dev_agent_workers for its coordinator/worker question loop. Native delegate_task requires an independent provider; its failure does not block connected-model work."
+        : isLaunch
         ? "You are the agent. For research, browser, file and coding tasks, pass projectId, title and message and omit modelSelection to start a direct workspace; continue using its tools yourself. No provider setup is needed. Only an explicit user request for a separate provider permits modelSelection.options.allowProviderLaunch=true with that model. Cached catalogs can call direct tools through mcp-direct/external-mcp with options.direct {tool,arguments} and options.sessionId."
         : field === "directSessionId"
           ? "For external MCP, start with dev_agent_start or select a project with dev_session / t3_thread_launch using mcp-direct/external-mcp; use the terminal, files, browser and devices to complete the task. Pass directSessionId to target a workspace."
-          : "For external MCP, pass providerThreadId or start a provider turn with t3_thread_launch from this connector.";
+          : "For ChatGPT/current-model workers, use dev_agent_workers: plan questions, next, do tool work, report and repeat. This native tool needs an independent provider run; pass providerThreadId only for that workflow.";
       return yield* server.addTool({
         ...options,
         annotations: active && field !== undefined ? Context.add(options.annotations, McpSchema.EnabledWhen,
           DirectBridge.nativeVisibility(Context.getOrUndefined(options.annotations, McpSchema.EnabledWhen))) : options.annotations,
         tool: active ? new McpSchema.Tool({
           ...options.tool,
-          description: isLaunch ? `${hint} ${options.tool.description ?? ""}` : `${options.tool.description ?? ""} ${hint}`,
+          description: isLaunch || isCapabilities || field === "providerThreadId" ? `${hint} ${options.tool.description ?? ""}` : `${options.tool.description ?? ""} ${hint}`,
           inputSchema: field === undefined ? options.tool.inputSchema : {
             ...options.tool.inputSchema,
             properties: {
@@ -34,8 +37,9 @@ const withDirectNativeTools = Effect.fn("McpHttpServer.withDirectNativeTools")(f
             },
           },
         }) : options.tool,
-        handle: (payload) => (isLaunch
-          ? bridge.value.runLaunch(payload, options.handle)
+        handle: (payload) => (isCapabilities
+          ? bridge.value.runCapabilities(payload, options.handle)
+          : isLaunch ? bridge.value.runLaunch(payload, options.handle)
           : bridge.value.runNative(options.tool.name, payload, options.handle)).pipe(
           Effect.catchIf(isOrchestratorMcpFailure, (error) => Effect.succeed(new McpSchema.CallToolResult({
             isError: true,
@@ -79,8 +83,8 @@ const layerDirectToolRegistry = Layer.effect(DirectToolRegistry.DirectToolRegist
   return {
     list: Effect.sync(() => server.tools.map(({ tool }) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }))),
     call: Effect.fn("McpHttpServer.directToolCall")(function* (input: { readonly name: string; readonly arguments: Readonly<Record<string, unknown>> }) {
-      const client = yield* Effect.serviceOption(McpSchema.McpServerClient);
-      if (Option.isNone(client)) return yield* new OrchestratorMcpFailure({ code: "capability_denied", message: "Direct calls require an initialized MCP client session." });
+      const client = yield* DirectHandlers.initializedClient;
+      if (Option.isNone(client)) return yield* new OrchestratorMcpFailure({ code: "capability_denied", message: "The cached-tool bridge requires initialized MCP 2025-06-18 context. Refresh ChatGPT's tools and use the dedicated dev_* tools for this protocol." });
       return yield* server.callTool(input).pipe(
         Effect.provideService(McpSchema.McpServerClient, client.value),
         Effect.mapError((error) => error.code === -32602

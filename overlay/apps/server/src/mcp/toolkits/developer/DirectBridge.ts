@@ -37,6 +37,9 @@ import { AGENT_INSTRUCTIONS, AgentSessionStore, type AgentUpdate } from "./agent
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as DirectToolRegistry from "./DirectToolRegistry.ts";
 import { routeAgentLaunch } from "./launchPolicy.ts";
+import { connectedProvider } from "./modelTransport.ts";
+import { WorkerStore, workerView, type WorkerInput } from "./workers.ts";
+import { clientProfile } from "./mcpClient.ts";
 
 const denied = (message: string) =>
   new OrchestratorMcpFailure({ code: "capability_denied", message });
@@ -108,6 +111,7 @@ const decodeToolProperties = Schema.decodeUnknownOption(Schema.Struct({
 const isCallToolResult = Schema.is(McpSchema.CallToolResult);
 const encodeCallText = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const isThreadId = Schema.is(ThreadId);
+const decodeCapabilities = Schema.decodeUnknownOption(Schema.Struct({ providers: Schema.Array(Schema.Unknown) }));
 type Selection = { directSessionId?: ThreadId; providerRun?: { threadId: ThreadId; runId: RunId } };
 const requireClient = Effect.fn("DirectBridge.requireClient")(function* () {
   const scope = yield* Invocation.McpInvocationContext;
@@ -137,6 +141,7 @@ const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const config = yield* ServerConfig.ServerConfig;
   const checkpoints = new AgentSessionStore(NodePath.join(config.stateDir, "direct-agent"));
+  const workerQueues = new WorkerStore(NodePath.join(config.stateDir, "direct-workers"));
   const checkpointOperation = <A>(run: () => Promise<A>) =>
     Effect.tryPromise({
       try: run,
@@ -288,6 +293,7 @@ const make = Effect.gen(function* () {
           "dev_agent_start",
           "dev_agent_status",
           "dev_agent_update",
+          "dev_agent_workers",
           "dev_terminal",
           "dev_command",
           "dev_command_control",
@@ -406,6 +412,9 @@ const make = Effect.gen(function* () {
     select(outer.client.sessionId, { directSessionId: sessionId });
     const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
     const effective = resolveProjectSettings(current, thread.projectId).settings;
+    const existingTeam = yield* checkpointOperation(() => workerQueues.read(sessionId, thread.projectId));
+    if (existingTeam && input.goal !== undefined && input.goal !== existingTeam.goal)
+      return yield* denied("This session has a saved worker plan for another goal. Start a new session to preserve its questions and results.");
     const checkpoint = yield* checkpointOperation(() =>
       checkpoints.start(sessionId, thread.projectId, input.goal),
     );
@@ -421,6 +430,7 @@ const make = Effect.gen(function* () {
         independentBackgroundAgent: false,
         next: "Perform the task through terminal, files and browser tools in this conversation. A workspace/checkpoint is not completed work. Continue calling tools until the deliverable is verified or a concrete blocker requires the user.",
       },
+      provider: connectedProvider(Option.getOrUndefined(yield* clientProfile)),
       instructions: AGENT_INSTRUCTIONS,
       checkpoint,
       capabilities: {
@@ -441,12 +451,51 @@ const make = Effect.gen(function* () {
     const { thread } = yield* workspace(sessionId);
     return yield* checkpointOperation(() => checkpoints.read(sessionId, thread.projectId));
   });
+  const workers = Effect.fn("DirectBridge.workers")(function* (input: WorkerInput & { sessionId: ThreadId }) {
+    const { thread } = yield* workspace(input.sessionId);
+    const checkpoint = yield* checkpointOperation(() => checkpoints.read(input.sessionId, thread.projectId));
+    if (!checkpoint) return yield* denied("Start dev_agent_start with the task goal before creating worker questions.");
+    if (checkpoint.status === "completed" && input.action !== "status")
+      return yield* denied("The task checkpoint is complete. Reopen it with dev_agent_update before adding or executing further worker questions.");
+    const result = yield* checkpointOperation(() => workerQueues.execute(input.sessionId, thread.projectId, checkpoint.goal, input));
+    return workerView(result.team, result.worker);
+  });
+
+  const runCapabilities = Effect.fn("DirectBridge.runCapabilities")(function* <E, R>(
+    payload: unknown,
+    handle: (args: unknown) => Effect.Effect<McpSchema.CallToolResult | McpSchema.InputRequired, E, R>,
+  ) {
+    const result = yield* handle(payload);
+    const invocation = yield* Effect.serviceOption(Invocation.McpInvocationContext);
+    if (Option.isNone(invocation) || invocation.value.thread || !invocation.value.client || invocation.value.client.linked ||
+        !(yield* agentToolsEnabled) || !isCallToolResult(result) || result.isError) return result;
+    const target = decodeLaunchTarget(payload);
+    if (Option.isSome(target) && target.value.environmentId !== undefined && target.value.environmentId !== invocation.value.environmentId) return result;
+    const decoded = decodeCapabilities(result.structuredContent);
+    if (Option.isNone(decoded)) return result;
+    const catalog = decoded.value;
+    const ceiling = Invocation.clientModeCeiling(invocation.value.client);
+    const provider = connectedProvider(Option.getOrUndefined(yield* clientProfile));
+    const canExecute = ceiling.runtimeMode === "full-access" && ceiling.interactionMode === "default";
+    const updated = Object.assign({}, result.structuredContent, {
+      providers: [...catalog.providers.filter((entry: unknown) => typeof entry !== "object" || entry === null || !("providerInstanceId" in entry) || entry.providerInstanceId !== "mcp-direct"),
+        { ...provider, coordinator: canExecute, clientDrivenWorkers: canExecute }],
+      connectedModelProvider: { ...provider, coordinator: canExecute, clientDrivenWorkers: canExecute },
+    });
+    return new McpSchema.CallToolResult({ ...result, structuredContent: updated,
+      content: [{ type: "text", text: yield* encodeCallText(updated).pipe(Effect.orDie) }] });
+  });
   const updateAgent = Effect.fn("DirectBridge.updateAgent")(function* (
     sessionId: ThreadId,
     revision: number,
     update: AgentUpdate,
   ) {
     const { thread } = yield* workspace(sessionId);
+    if (update.status === "completed") {
+      const team = yield* checkpointOperation(() => workerQueues.read(sessionId, thread.projectId));
+      if (team?.workers.some((worker) => worker.status !== "completed"))
+        return yield* denied("Worker questions are unfinished. Read dev_agent_workers status, finish/synthesize the results or record the task as waiting/failed.");
+    }
     return yield* checkpointOperation(() =>
       checkpoints.update(sessionId, thread.projectId, revision, update),
     );
@@ -610,6 +659,8 @@ const make = Effect.gen(function* () {
     startAgent,
     agentStatus,
     updateAgent,
+    workers,
+    runCapabilities,
   };
 });
 

@@ -30,6 +30,8 @@ import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import { assertLiveCaller } from "../../threadAccess.ts";
 import * as DirectCaller from "./DirectCaller.ts";
 import * as DirectBridge from "./DirectBridge.ts";
+import { initializedClient, clientProfile } from "./mcpClient.ts";
+import * as Option from "effect/Option";
 import { DIRECT_NATIVE_TOOLS, PROVIDER_TOOLS } from "./directPolicy.ts";
 import { PreviewToolkit } from "../preview/tools.ts";
 import { PreviewControlsToolkit } from "../previewControls/tools.ts";
@@ -189,6 +191,87 @@ const call = (name: string, args: Record<string, unknown>, scope = invocation) =
   });
 const sessionIdOf = (result: McpSchema.CallToolResult) =>
   decodeSession(result.structuredContent).pipe(Effect.map((value) => value.threadId));
+
+it.effect("request-scoped clients retain negotiated capabilities and can use the cached-tool bridge", () =>
+  enabled(Effect.gen(function* () {
+    const profile = { clientId: 17, protocolVersion: "2025-06-18", clientInfo: { name: "test-chatgpt", version: "1" }, clientCapabilities: {} };
+    const f = yield* fixture;
+    return yield* Effect.gen(function* () {
+      expect(Option.getOrUndefined(yield* clientProfile)).toMatchObject(profile);
+      const bridge = yield* DirectBridge.DirectBridge;
+      const result = yield* bridge.runLaunch({ projectId, title: "Request-scoped capability probe", clientRequestId: "request-profile-test",
+        modelSelection: { instanceId: "mcp-direct", model: "external-mcp", options: { direct: { tool: "dev_capabilities", arguments: {} } } } },
+      () => Effect.die("Do not launch an independent provider"));
+      expect(isCallToolResult(result) && result.structuredContent).toMatchObject({ modelTransport: { client: "test-chatgpt", sampling: false },
+        connectedModelProvider: { coordinator: true, nativeT3Provider: false } });
+      expect(Option.isNone(yield* initializedClient.pipe(Effect.provideService(McpSchema.McpRequestContext, { ...profile, protocolVersion: "future-protocol" })))).toBe(true);
+    }).pipe(Effect.provideService(Invocation.McpInvocationContext, invocation), Effect.provideService(McpSchema.McpRequestContext, profile), Effect.provide(f.layer));
+  })),
+);
+
+it.effect("advertises the connected model as a client-driven provider without changing native provider runs", () =>
+  enabled(Effect.gen(function* () {
+    const f = yield* fixture;
+    return yield* Effect.gen(function* () {
+      const bridge = yield* DirectBridge.DirectBridge;
+      const original = new McpSchema.CallToolResult({ structuredContent: { providers: [{ providerInstanceId: "codex", canRunChildTask: false }] }, content: [] });
+      const catalog = yield* bridge.runCapabilities({}, () => Effect.succeed(original));
+      expect(isCallToolResult(catalog) && catalog.structuredContent).toMatchObject({
+        providers: [{ providerInstanceId: "codex", canRunChildTask: false }, {
+          providerInstanceId: "mcp-direct", coordinator: true, clientDrivenWorkers: true,
+          canRunChildTask: false, nativeT3Provider: false, independentBackgroundAgent: false,
+        }],
+      });
+      expect(yield* bridge.runCapabilities({}, () => Effect.succeed(original)).pipe(
+        Effect.provideService(Invocation.McpInvocationContext, { ...invocation, thread: { threadId: ThreadId.make("native"), providerInstanceId: ProviderInstanceId.make("codex"), providerSessionId: "native" } }),
+      )).toBe(original);
+      expect(yield* bridge.runCapabilities({ environmentId: "elsewhere" }, () => Effect.succeed(original))).toBe(original);
+      const readOnly = yield* bridge.runCapabilities({}, () => Effect.succeed(original)).pipe(
+        Effect.provideService(Invocation.McpInvocationContext, { ...invocation, client: { ...invocation.client!, access: "read-only" } }),
+      );
+      expect(isCallToolResult(readOnly) && readOnly.structuredContent).toMatchObject({ connectedModelProvider: { coordinator: false, clientDrivenWorkers: false } });
+    }).pipe(Effect.provideService(Invocation.McpInvocationContext, invocation), Effect.provideService(McpSchema.McpServerClient, mcpClient), Effect.provide(f.layer));
+  })),
+);
+
+it.effect("the current model coordinates workers through real MCP calls and cached catalogs with OAuth ownership", () =>
+  enabled(Effect.gen(function* () {
+    const f = yield* fixture;
+    return yield* Effect.gen(function* () {
+      const started = yield* call("dev_agent_start", { projectId, goal: "Research verified listings; do not submit applications." });
+      const sessionId = yield* sessionIdOf(started);
+      const decodeReply = Schema.decodeUnknownEffect(Schema.Struct({
+        team: Schema.Struct({ revision: Schema.Number, completed: Schema.Boolean }),
+        worker: Schema.NullOr(Schema.Struct({ id: Schema.String, claimId: Schema.NullOr(Schema.String) })),
+      }));
+      const planned = yield* call("dev_agent_workers", { sessionId, action: "plan", constraints: ["No applications"], plan: ["Research", "Review"],
+        workers: [{ id: "find", question: "Find and verify listings" }, { id: "review", question: "Review saved evidence", dependsOn: ["find"] }] });
+      expect(planned.isError).not.toBe(true);
+      expect((yield* call("dev_agent_update", { sessionId, expectedRevision: 1, status: "completed" })).isError).toBe(true);
+      const bridge = yield* DirectBridge.DirectBridge;
+      const cached = yield* bridge.runLaunch({ projectId, title: "Next worker", modelSelection: { instanceId: "mcp-direct", model: "external-mcp",
+        options: { sessionId, direct: { tool: "dev_agent_workers", arguments: { action: "next" } } } } }, () => Effect.die("No independent provider may start"));
+      if (!isCallToolResult(cached)) return yield* Effect.die("Unexpected input request");
+      const first = yield* decodeReply(cached.structuredContent);
+      expect(first.worker?.id).toBe("find");
+      const denied = yield* call("dev_agent_workers", { sessionId, action: "status" }, { ...invocation, client: { sessionId: "other", label: "Other", access: "full-access" } });
+      expect(denied.isError).toBe(true);
+      const saved = yield* call("dev_agent_workers", { sessionId, action: "report", workerId: "find", claimId: first.worker!.claimId,
+        expectedRevision: first.team.revision, status: "completed", result: "Verified fixture listing evidence", evidence: ["https://example.test/jobs/1"], artifacts: ["results.txt"] });
+      expect(saved.isError).not.toBe(true);
+      const next = yield* call("dev_agent_workers", { sessionId, action: "next" });
+      const second = yield* decodeReply(next.structuredContent);
+      expect(second.worker?.id).toBe("review");
+      expect(next.structuredContent).toMatchObject({ dependencies: [{ id: "find", result: "Verified fixture listing evidence" }], independentBackgroundAgent: false });
+      const final = yield* call("dev_agent_workers", { sessionId, action: "report", workerId: "review", claimId: second.worker!.claimId,
+        expectedRevision: second.team.revision, status: "completed", result: "Checked evidence and saved the final deliverable", artifacts: ["final.txt"] });
+      expect((yield* decodeReply(final.structuredContent)).team.completed).toBe(true);
+      const checkpoint = yield* call("dev_agent_update", { sessionId, expectedRevision: 1, status: "completed", summary: "Deliverable verified" });
+      expect(checkpoint.structuredContent).toMatchObject({ status: "completed" });
+      expect(f.commands).toEqual(["thread.create"]);
+    }).pipe(Effect.provideService(Invocation.McpInvocationContext, invocation), Effect.provideService(McpSchema.McpServerClient, mcpClient), Effect.provide(f.layer));
+  })),
+);
 
 it.effect("classifies the complete installed native tool surface", () =>
   Effect.sync(() => {

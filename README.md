@@ -73,7 +73,25 @@ An outside client naming a separate provider must now set `modelSelection.option
 
 After updating the overlay, stop and restart its services with `start.ps1 -AgentMode` on Windows or `bash start-macos.sh --agent-mode` on Mac, then refresh the ChatGPT app's tools/instructions. For an existing research task, ask: **“Use the T3 direct tools yourself. Resume from the saved files/checkpoint, verify sources, and progressively write the requested results. Continue until the deliverable is complete or report a concrete blocker. Do not launch another model.”** Preserve the task's original constraints, including any restriction against submitting applications or contacting people.
 
+### ChatGPT as the coordinator and worker provider
+
+In agent mode, `orchestrator_capabilities`, `dev_capabilities` and `dev_agent_start` identify the current connected model as provider `mcp-direct` / model `external-mcp`. ChatGPT supplies the reasoning and tool loop. This provider supports a durable **client-driven worker queue**, separate from native background provider runs. It does not need a Codex or Claude login.
+
+1. Start `dev_agent_start({projectId, goal})` and keep its `sessionId`.
+2. Call `dev_agent_workers({sessionId, action:"plan", constraints:["Do not submit applications"], plan:["Verify sources", "Review results"], workers:[{id:"search", question:"Find and verify eligible listings"}, {id:"review", question:"Cross-check saved evidence", dependsOn:["search"]}]})`.
+3. Call `action:"next"`. The returned worker question, goal, constraints and dependency results are the model's next work request. Perform the actual browser/file/terminal work and progressively save findings.
+4. Call `action:"report"` with `workerId`, `claimId`, queue `expectedRevision`, `status:"completed"`, `result`, `evidence` and saved `artifacts`. Use `blocked` for a concrete blocker or question; other ready workers remain usable. Retry a blocked worker by reporting `status:"queued"` with its current claim and revision.
+5. Repeat next/work/report, then synthesize and verify the final deliverable. Queue and agent checkpoint revisions are separate. The checkpoint rejects completion while worker questions remain unfinished.
+
+`action:"status"` returns a compact queue; include `workerId` to read that worker's full question/result. Claims and results survive server restarts. Repeated next calls resume the existing claim; use `workerId` to select a different ready question. A plan can append new worker IDs with its current `expectedRevision`, retaining the original goal/constraints. `action:"cancel"` cancels one worker or the queue and requires its current revision. Stop any commands or tabs separately. Up to 64 workers and dependency ordering are supported. Work records stay under T3's state directory, outside the project files.
+
+These are distinct saved work requests executed by the connected model in its current conversation. They are **not isolated model sessions, automatically running parallel agents, or a native T3 provider adapter**. Creating questions does not execute them. The queue does not send a new ChatGPT message or keep the model alive after a chat turn ends; server-initiated generation needs an actually supported model channel and adapter. Existing native providers and `delegate_task` retain their independent-run workflow. If that delegation is unavailable, ChatGPT should continue its own worker loop rather than stop.
+
+After restarting the updated overlay and refreshing ChatGPT's tools, ask: **"Act as the connected model provider and coordinator. Create a plan and worker questions with dev_agent_workers, execute them yourself with T3 tools, report verified results, and continue until the final deliverable is saved. Preserve the original task restrictions."** Cached catalogs can call `dev_agent_workers` through the existing `t3_thread_launch` `options.direct` route.
+
 ### Model transport is separate from tool transport
+
+Client identity and negotiated capabilities are read from both legacy sessions and newer request-scoped transports. The cached-tool shim supports an initialized MCP `2025-06-18` request without changing its negotiated capabilities. For other request-scoped protocol versions, refresh the catalog and use dedicated tools; the shim rejects rather than inventing a different protocol or reverse model channel.
 
 `dev_capabilities` reports `modelTransport` from the connected client's negotiated MCP capabilities. An HTTP/SSE connection and a working terminal/browser do not establish that T3 can request model generations. If `sampling` is false, the connection has not advertised `sampling/createMessage`, and the server must not attempt reverse model requests. If it is true, an actual round-trip and a native T3 provider adapter are still needed. The existing direct workspace is not such a provider adapter; its progress checkpoints do not create native T3 runs.
 
